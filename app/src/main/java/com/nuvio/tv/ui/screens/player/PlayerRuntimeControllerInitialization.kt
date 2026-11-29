@@ -1074,8 +1074,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                     .build()
             }
 
+            // The settle delay lets a released player's codecs go; a first start has none to wait for.
+            val rebuildingPlayer = _exoPlayer != null || mpvView != null
             disposeExoPlayerBeforeRebuild()
-            delay(PLAYER_REBUILD_SETTLE_DELAY_MS)
+            if (rebuildingPlayer) delay(PLAYER_REBUILD_SETTLE_DELAY_MS)
             if (!afrPreflightGate.isCurrent(afrPreflightToken)) return@launch
             // Sync background state in case the host activity already left RESUMED before
             // PlayerScreen registered its lifecycle observer.

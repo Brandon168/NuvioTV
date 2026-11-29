@@ -145,6 +145,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Unit tests (benchmark)
+        # After the artifact upload, so a test failure still leaves the APKs to look at.
+        if: inputs.mode == 'benchmark'
+        env:
+          REVISION: ${{ steps.version.outputs.revision }}
+        run: >
+          ./gradlew "-PfamilyRevision=${REVISION}"
+          :app:testFullBenchmarkUnitTest --stacktrace
+
       - name: Release notes
         if: inputs.mode == 'release'
         env:
