@@ -308,7 +308,13 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
                 requestHeaders = sanitizedHeaders
             )
         } else {
-            httpDataSourceFactory
+            // A Continue Watching focus preload already holds this stream's start and an open connection.
+            val preload = if (!isHls && !isDash) StreamStartupPreloader.claim(url, sanitizedHeaders) else null
+            if (preload != null) {
+                PreloadedStartDataSource.Factory(httpDataSourceFactory, preload)
+            } else {
+                httpDataSourceFactory
+            }
         }
         val progressiveUpstreamFactory: DataSource.Factory =
             RedirectReportingDataSource.Factory(networkProgressiveFactory, url) { resolvedUrl ->
