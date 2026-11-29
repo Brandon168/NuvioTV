@@ -458,6 +458,7 @@ fun ContinueWatchingCard(
     posterTitleOverride: TextStyle? = null,
     showAiredBadge: Boolean = true
 ) {
+    ContinueWatchingFocusPrefetchEffect(item, isFocused)
     val isPosterStyle = cardStyle == ContinueWatchingCardStyle.POSTER
     val isWideStyle = cardStyle == ContinueWatchingCardStyle.WIDE
     val effectiveEpisodeThumbnails =
