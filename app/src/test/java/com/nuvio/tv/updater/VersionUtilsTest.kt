@@ -39,4 +39,16 @@ class VersionUtilsTest {
     fun `current beta naming is recognized as prerelease`() {
         assertTrue(VersionUtils.isPrerelease("0.8.12-beta"))
     }
+
+    @Test
+    fun `family build is newer than its upstream release and older than the next one`() {
+        assertTrue(VersionUtils.isRemoteNewer("1.1.1+family.1", "1.1.1"))
+        assertTrue(VersionUtils.isRemoteNewer("1.1.1+family.2", "1.1.1+family.1"))
+        assertFalse(VersionUtils.isRemoteNewer("1.1.1+family.1", "1.1.1+family.1"))
+        assertFalse(VersionUtils.isRemoteNewer("1.1.1+family.1", "1.1.1+family.2"))
+        assertTrue(VersionUtils.isRemoteNewer("1.1.2", "1.1.1+family.9"))
+        assertTrue(VersionUtils.isRemoteNewer("1.1.2+family.1", "1.1.1+family.9"))
+        assertFalse(VersionUtils.isRemoteNewer("1.1.1+family.9", "1.1.2"))
+        assertFalse(VersionUtils.isPrerelease("1.1.1+family.1"))
+    }
 }
