@@ -1023,8 +1023,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                     .build()
             }
 
+            // The settle delay lets a released player's codecs go; a first start has none to wait for.
+            val rebuildingPlayer = _exoPlayer != null || mpvView != null
             disposeExoPlayerBeforeRebuild()
-            delay(PLAYER_REBUILD_SETTLE_DELAY_MS)
+            if (rebuildingPlayer) delay(PLAYER_REBUILD_SETTLE_DELAY_MS)
             if (!afrPreflightGate.isCurrent(afrPreflightToken)) return@launch
             // Left the foreground while preparing: build on return instead of claiming a decoder
             // the foreground app may need. The resume rebuild uses currentStreamUrl.

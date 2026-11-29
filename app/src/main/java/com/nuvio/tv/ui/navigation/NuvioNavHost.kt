@@ -94,6 +94,12 @@ private fun PlaybackNavHost(
         return from.startsWith("stream/") && to.startsWith("player/")
     }
 
+    // Continue Watching presses go Home -> stream screen, which then auto-plays; a cross-fade there
+    // only delays the start on slow TV boxes, the stream screen shows its loading overlay at once.
+    fun isHomeToStream(from: String, to: String): Boolean {
+        return from == Screen.Home.route && to.startsWith("stream/")
+    }
+
     fun isPlayerToStream(from: String, to: String): Boolean {
         return from.startsWith("player/") && to.startsWith("stream/")
     }
@@ -127,7 +133,7 @@ private fun PlaybackNavHost(
             val isAutoPlayNav = targetState.arguments
                 ?.getString("autoPlayNav")
                 ?.toBooleanStrictOrNull() == true
-            if (isStreamToPlayer(from, to) && isAutoPlayNav) {
+            if ((isStreamToPlayer(from, to) && isAutoPlayNav) || isHomeToStream(from, to)) {
                 EnterTransition.None
             } else {
                 fadeIn(animationSpec = tween(NuvioMotion.tokens.durations.medium))
@@ -139,7 +145,7 @@ private fun PlaybackNavHost(
             val isAutoPlayNav = targetState.arguments
                 ?.getString("autoPlayNav")
                 ?.toBooleanStrictOrNull() == true
-            if (isStreamToPlayer(from, to) && isAutoPlayNav) {
+            if ((isStreamToPlayer(from, to) && isAutoPlayNav) || isHomeToStream(from, to)) {
                 ExitTransition.None
             } else {
                 fadeOut(animationSpec = tween(NuvioMotion.tokens.durations.medium))
@@ -264,6 +270,7 @@ private fun PlaybackNavHost(
                         Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@onContinueWatchingClick
                     }
+                    android.util.Log.i("CwStreamPrefetch", "Continue Watching press")
                     navController.navigate(createContinueWatchingRoute(item))
                 },
                 onContinueWatchingStartFromBeginning = onContinueWatchingStartFromBeginning@{ item ->
