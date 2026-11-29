@@ -100,9 +100,12 @@ fi
 cd "$REPO"
 git rebase --abort >/dev/null 2>&1 || true
 retry git fetch -q origin || fail "git fetch origin failed"
-retry git fetch -q upstream "refs/tags/$tag:refs/tags/$tag" || fail "upstream tag $tag not fetchable"
+# All upstream tags: the previous stable tag marks where the family commits start.
+retry git fetch -q --tags upstream || fail "git fetch upstream failed"
+git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail "upstream tag $tag not found"
 git checkout -q -B "$BRANCH" "origin/$BRANCH"
 git reset -q --hard "origin/$BRANCH"
+remote_tip="$(git rev-parse HEAD)"   # exact lease for the force-push
 
 base="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' --exclude '*+*' HEAD)"
 echo "family is built on: $base"
@@ -110,8 +113,25 @@ echo "family is built on: $base"
 released() { gh release list -R "$FORK" -L 100 --json tagName,isDraft --jq '.[] | select(.isDraft|not) | .tagName' |
   grep -qE "^${1//./\\.}\+family\.[0-9]+$"; }
 
+check_latest_release() { # the release the updater sees must be <tag>+family.<n> with every APK
+  latest="$(gh api "repos/$FORK/releases/latest" --jq .tag_name)" || fail "could not read the fork's latest release"
+  [[ "$latest" =~ ^${tag//./\\.}\+family\.[0-9]+$ ]] || fail "fork latest release is '$latest', expected $tag+family.<n>"
+  local names asset
+  names="$(gh api "repos/$FORK/releases/latest" --jq '.assets[] | select(.size > 10000000) | .name')"
+  for asset in "${ASSETS[@]}"; do
+    grep -qxF "$asset" <<<"$names" || fail "release $latest is missing $asset"
+  done
+}
+
+# A prefetch-shipped notice survives a failed build: it is sent once a release is verified.
+PENDING="$STATE/prefetch-upstream.pending"
+
 if [[ "$base" == "$tag" ]]; then
-  if released "$tag"; then echo "up to date"; exit 0; fi
+  if released "$tag"; then
+    check_latest_release
+    echo "up to date ($latest)"
+    [[ -f "$PENDING" ]] || exit 0
+  fi
   echo "family is on $tag but has no release yet: building"
 else
   # 3. Rebase the family commits onto the new release.
@@ -124,41 +144,40 @@ else
   after="$(git log --format=%s "refs/tags/$tag..HEAD")"
   dropped="$(comm -23 <(sort <<<"$before") <(sort <<<"$after"))"
   echo "rebased onto $tag; commits: $(wc -l <<<"$after")"
-  if grep -qxF "$PREFETCH_SUBJECT" <<<"$dropped"; then
-    prefetch_gone=1
-  else
-    prefetch_gone=0
-  fi
   if [[ -n "$dropped" ]]; then echo "dropped as empty: $dropped"; fi
   if ((dry_run)); then echo "dry run: not pushing"; exit 0; fi
-  git push -q --force-with-lease="$BRANCH:origin/$BRANCH" origin "$BRANCH" || fail "push of rebased $BRANCH failed"
+  if grep -qxF "$PREFETCH_SUBJECT" <<<"$dropped"; then echo "$tag" > "$PENDING"; fi
+  git push -q --force-with-lease="$BRANCH:$remote_tip" origin "$BRANCH" || fail "push of rebased $BRANCH failed"
 fi
 ((dry_run)) && { echo "dry run: not building"; exit 0; }
 
-# 4. Build and publish, then wait for exactly that run.
-since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-gh workflow run "$WORKFLOW" -R "$FORK" --ref "$BRANCH" -f mode=release || fail "could not start the $WORKFLOW run"
-run=""
-for _ in $(seq 1 30); do
-  sleep 10
-  run="$(gh run list -R "$FORK" --workflow "$WORKFLOW" --branch "$BRANCH" --event workflow_dispatch -L 5 \
-    --json databaseId,createdAt --jq "[.[] | select(.createdAt >= \"$since\")] | last | .databaseId // empty")"
-  [[ -n "$run" ]] && break
-done
-[[ -n "$run" ]] || fail "the $WORKFLOW run did not show up"
-echo "watching run https://github.com/$FORK/actions/runs/$run"
-gh run watch "$run" -R "$FORK" --exit-status --interval 60 >/dev/null || fail "build run https://github.com/$FORK/actions/runs/$run failed"
+# 4. Build and publish, then wait for exactly that run (dispatched after $since, on the commit just pushed).
+head_sha="$(git rev-parse HEAD)"
+if [[ -f "$PENDING" ]] && released "$tag"; then
+  : # release already verified above; only the pending notice is left
+else
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  gh workflow run "$WORKFLOW" -R "$FORK" --ref "$BRANCH" -f mode=release || fail "could not start the $WORKFLOW run"
+  run=""
+  for _ in $(seq 1 30); do
+    sleep 10
+    run="$(gh run list -R "$FORK" --workflow "$WORKFLOW" --branch "$BRANCH" --event workflow_dispatch -L 5 \
+      --json databaseId,createdAt,headSha --jq "[.[] | select(.createdAt >= \"$since\" and .headSha == \"$head_sha\")] | last | .databaseId // empty")"
+    [[ -n "$run" ]] && break
+  done
+  [[ -n "$run" ]] || fail "the $WORKFLOW run did not show up"
+  echo "watching run https://github.com/$FORK/actions/runs/$run"
+  # Bounded below the unit's 2 h TimeoutStartSec so a hung build still ends in a failure wake.
+  timeout 100m gh run watch "$run" -R "$FORK" --exit-status --interval 60 >/dev/null ||
+    fail "build run https://github.com/$FORK/actions/runs/$run failed or ran over 100 min"
 
-# 5. The release the updater will see.
-latest="$(gh api "repos/$FORK/releases/latest" --jq .tag_name)" || fail "could not read the fork's latest release"
-[[ "$latest" =~ ^${tag//./\\.}\+family\.[0-9]+$ ]] || fail "fork latest release is '$latest', expected $tag+family.<n>"
-names="$(gh api "repos/$FORK/releases/latest" --jq '.assets[] | select(.size > 10000000) | .name')"
-for asset in "${ASSETS[@]}"; do
-  grep -qxF "$asset" <<<"$names" || fail "release $latest is missing $asset"
-done
-echo "published $latest with ${#ASSETS[@]} APKs"
+  # 5. The release the updater will see.
+  check_latest_release
+  echo "published $latest with ${#ASSETS[@]} APKs"
+fi
 
-if ((${prefetch_gone:-0})); then
+if [[ -f "$PENDING" ]]; then
   trap - ERR
-  wake_sev "nuvio-family-prefetch-upstream-$tag" "nuvio-family-sync: upstream $tag already contains our Continue Watching prefetch (the commit '$PREFETCH_SUBJECT' became empty on rebase). $latest is built and published. Time to plan switching the TVs back to official Nuvio (see ~/assistant/notes/nuvio-fork.md)." || true
+  tag="$(cat "$PENDING")"
+  wake_sev "nuvio-family-prefetch-upstream-$tag" "nuvio-family-sync: upstream $tag already contains our Continue Watching prefetch (the commit '$PREFETCH_SUBJECT' became empty on rebase). $latest is built and published. Time to plan switching the TVs back to official Nuvio (see ~/assistant/notes/nuvio-fork.md)." && rm -f "$PENDING"
 fi
