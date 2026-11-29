@@ -1,6 +1,7 @@
 package com.nuvio.tv.ui.navigation
 
 import com.nuvio.tv.ui.theme.NuvioMotion
+import com.nuvio.tv.ui.components.ContinueWatchingStreamPrefetchProvider
 import com.nuvio.tv.ui.components.PlaybackAvailabilityProvider
 import com.nuvio.tv.ui.components.LocalPlaybackAvailability
 import com.nuvio.tv.ui.components.canStream
@@ -84,16 +85,18 @@ fun NuvioNavHost(
     discoverIsRoot: Boolean = false
 ) {
     PlaybackAvailabilityProvider {
-        // The NavController keeps its back stack ViewModels in the store of the owner it is
-        // composed under, so use the session store when MainActivity provides one.
-        val navViewModelStoreOwner = LocalNavViewModelStoreOwner.current
-            ?: checkNotNull(LocalViewModelStoreOwner.current)
-        CompositionLocalProvider(LocalViewModelStoreOwner provides navViewModelStoreOwner) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                LocalBackgroundTrailerController.current?.let { controller ->
-                    BackgroundTrailerLayer(controller = controller)
+        ContinueWatchingStreamPrefetchProvider {
+            // The NavController keeps its back stack ViewModels in the store of the owner it is
+            // composed under, so use the session store when MainActivity provides one.
+            val navViewModelStoreOwner = LocalNavViewModelStoreOwner.current
+                ?: checkNotNull(LocalViewModelStoreOwner.current)
+            CompositionLocalProvider(LocalViewModelStoreOwner provides navViewModelStoreOwner) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LocalBackgroundTrailerController.current?.let { controller ->
+                        BackgroundTrailerLayer(controller = controller)
+                    }
+                    PlaybackNavHost(navController, startDestination, hideBuiltInHeaders, discoverIsRoot)
                 }
-                PlaybackNavHost(navController, startDestination, hideBuiltInHeaders, discoverIsRoot)
             }
         }
     }
