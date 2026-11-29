@@ -119,17 +119,6 @@ jobs:
           :app:testFullReleaseUnitTest --tests 'com.nuvio.tv.updater.*'
           :app:assembleFullRelease --stacktrace
 
-      - name: Stable benchmark signing key
-        # Benchmark builds sign with the debug key; a fixed one lets a test install update in place
-        # (keeping its account link and settings) instead of needing an uninstall per build.
-        if: inputs.mode == 'benchmark'
-        env:
-          BENCHMARK_KEYSTORE_BASE64: ${{ secrets.NUVIO_BENCHMARK_DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          [[ -n "${BENCHMARK_KEYSTORE_BASE64}" ]] || { echo "Missing NUVIO_BENCHMARK_DEBUG_KEYSTORE_BASE64" >&2; exit 1; }
-          mkdir -p "${HOME}/.android"
-          printf '%s' "${BENCHMARK_KEYSTORE_BASE64}" | base64 --decode > "${HOME}/.android/debug.keystore"
-
       - name: Build benchmark APKs
         if: inputs.mode == 'benchmark'
         env:
@@ -137,6 +126,23 @@ jobs:
         run: >
           ./gradlew "-PfamilyRevision=${REVISION}"
           :app:assembleFullBenchmark --stacktrace
+
+      - name: Re-sign benchmark APKs with the fixed test key
+        # The runner's debug key is new on every run, so a test install could never update in place
+        # (losing its account link and settings). A fixed key from a secret keeps updates in place.
+        if: inputs.mode == 'benchmark'
+        env:
+          BENCHMARK_KEYSTORE_BASE64: ${{ secrets.NUVIO_BENCHMARK_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          [[ -n "${BENCHMARK_KEYSTORE_BASE64}" ]] || { echo "Missing NUVIO_BENCHMARK_DEBUG_KEYSTORE_BASE64" >&2; exit 1; }
+          ks="${RUNNER_TEMP}/benchmark.keystore"
+          printf '%s' "${BENCHMARK_KEYSTORE_BASE64}" | base64 --decode > "${ks}"
+          signer="$(ls -d "${ANDROID_HOME}"/build-tools/*/apksigner | sort -V | tail -1)"
+          for apk in app/build/outputs/apk/full/benchmark/*.apk; do
+            "${signer}" sign --ks "${ks}" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android "${apk}"
+            "${signer}" verify --print-certs "${apk}" | grep -m1 'SHA-256'
+          done
+          rm -f "${ks}"
 
       - name: Check APKs
         id: apks
