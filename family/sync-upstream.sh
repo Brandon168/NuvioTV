@@ -44,8 +44,9 @@ mkdir -p "$STATE"
 exec > >(tee "$LOG") 2>&1
 echo "nuvio-family-sync $(date -Is)"
 
-wake_sev() { # wake_sev EVENT_ID TEXT
+wake_sev() { # wake_sev EVENT_ID TEXT   (NUVIO_FAMILY_NO_WAKE=1: print only, for tests)
   local event="$1" text="$2"
+  if [[ -n "${NUVIO_FAMILY_NO_WAKE:-}" ]]; then echo "[no-wake] $event: $text"; return 0; fi
   python3 -I - "$SEV_CONVERSATION" "$event" "$text" <<'PY'
 import json, os, sys, urllib.request
 conversation, event, text = sys.argv[1:4]
