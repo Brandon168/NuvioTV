@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
@@ -25,6 +26,29 @@ internal const val AFR_PREFLIGHT_FALLBACK_TIMEOUT_MS = 5_000L
 internal const val AFR_PREFLIGHT_TOTAL_TIMEOUT_MS = 18_000L
 /** Minimum remaining time to attempt NextLib / extractor after OkHttp. */
 internal const val AFR_PREFLIGHT_MIN_STAGE_MS = 2_000L
+
+/**
+ * Runs [start] (playWhenReady / play()) once the start-up's AFR display switch is done. The player
+ * is built and prepared while the display switches; only audio has to wait, because the HDMI
+ * resync on a mode change resets the TV's audio path (Amlogic reset_hdmitx) and would blank the
+ * first second. [start] runs inline when no switch is pending, and is dropped if [player] was
+ * replaced or released meanwhile.
+ */
+internal fun PlayerRuntimeController.startAfterDisplaySwitch(
+    player: androidx.media3.exoplayer.ExoPlayer,
+    start: () -> Unit
+) {
+    val pending = afrDisplaySwitch
+    if (pending == null || pending.isCompleted) {
+        start()
+        return
+    }
+    scope.launch {
+        pending.join()
+        if (_exoPlayer !== player || isReleasingPlayer) return@launch
+        start()
+    }
+}
 
 /** A stream switch or a player release: a preflight still running for the old stream stands down. */
 internal fun PlayerRuntimeController.cancelAfrPreflight() {

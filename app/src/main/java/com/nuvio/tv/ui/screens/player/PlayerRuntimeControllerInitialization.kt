@@ -676,12 +676,16 @@ internal fun PlayerRuntimeController.initializePlayer(
             isVc1TrackSelectionBypassActiveForCurrentPlayback = vc1TrackSelectionBypassActive
 
             val startupSubtitlePreparation = prepareStreamStartSubtitles(playerSettings)
-            val awaitedAfr = withTimeoutOrNull(AFR_PREFLIGHT_TOTAL_TIMEOUT_MS) {
-                afrJob.await()
-            }
-            if (awaitedAfr == null) {
-                Log.w(PlayerRuntimeController.TAG, "AFR preflight await timed out in ExoPlayer branch; cancelling afrJob")
-                afrJob.cancel()
+            // The display switch runs while the player is built and prepared; playback start
+            // waits for it (startAfterDisplaySwitch), so the HDMI resync can't eat the first audio.
+            afrDisplaySwitch = launch {
+                val awaitedAfr = withTimeoutOrNull(AFR_PREFLIGHT_TOTAL_TIMEOUT_MS) {
+                    afrJob.await()
+                }
+                if (awaitedAfr == null) {
+                    Log.w(PlayerRuntimeController.TAG, "AFR preflight await timed out in ExoPlayer branch; cancelling afrJob")
+                    afrJob.cancel()
+                }
             }
 
             if (!afrPreflightGate.isCurrent(afrPreflightToken)) return@launch
@@ -1396,11 +1400,13 @@ internal fun PlayerRuntimeController.initializePlayer(
                                     if (_uiState.value.postPlayDismissedForCurrentEpisode) {
                                         _uiState.update { it.copy(postPlayDismissedForCurrentEpisode = false) }
                                     }
-                                    if (action.setPlayWhenReady) {
-                                        playWhenReady = true
-                                    }
-                                    if (action.callPlay) {
-                                        play()
+                                    startAfterDisplaySwitch(this@apply) {
+                                        if (action.setPlayWhenReady && !userPausedManually) {
+                                            playWhenReady = true
+                                        }
+                                        if (action.callPlay && !userPausedManually) {
+                                            play()
+                                        }
                                     }
                                     finishLoadingDiagnostics("first_frame_ready")
                                     currentDiagnostics = recordFirstFrameDiagnostics(this@apply, currentDiagnostics, playerSettings)
@@ -1417,24 +1423,30 @@ internal fun PlayerRuntimeController.initializePlayer(
                                     if (!firstFrameAlreadyRendered) loadExoChapters()
                                 }
                                 is PlayerStartupPlaybackPolicy.ReadyAction.ColdStartPrime -> {
-                                    if (action.setPlayWhenReady) {
-                                        playWhenReady = true
-                                    }
-                                    if (action.callPlay) {
-                                        play()
+                                    startAfterDisplaySwitch(this@apply) {
+                                        if (action.setPlayWhenReady && !userPausedManually) {
+                                            playWhenReady = true
+                                        }
+                                        if (action.callPlay && !userPausedManually) {
+                                            play()
+                                        }
                                     }
                                 }
                                 is PlayerStartupPlaybackPolicy.ReadyAction.PreFirstFrameResume -> {
-                                    if (action.setPlayWhenReady) {
-                                        playWhenReady = true
-                                    }
-                                    if (action.callPlay) {
-                                        play()
+                                    startAfterDisplaySwitch(this@apply) {
+                                        if (action.setPlayWhenReady && !userPausedManually) {
+                                            playWhenReady = true
+                                        }
+                                        if (action.callPlay && !userPausedManually) {
+                                            play()
+                                        }
                                     }
                                 }
                                 is PlayerStartupPlaybackPolicy.ReadyAction.PostFirstFrameResume -> {
                                     if (action.callPlay) {
-                                        play()
+                                        startAfterDisplaySwitch(this@apply) {
+                                            if (!userPausedManually) play()
+                                        }
                                     }
                                 }
                                 PlayerStartupPlaybackPolicy.ReadyAction.None -> Unit
@@ -1553,8 +1565,12 @@ internal fun PlayerRuntimeController.initializePlayer(
                             // Start playback now that the first video frame is
                             // visible: audio and video begin in sync.
                             if (!startPaused && !userPausedManually) {
-                                playWhenReady = true
-                                play()
+                                startAfterDisplaySwitch(this@apply) {
+                                    if (!userPausedManually) {
+                                        playWhenReady = true
+                                        play()
+                                    }
+                                }
                             }
                             _uiState.update {
                                 it.copy(
