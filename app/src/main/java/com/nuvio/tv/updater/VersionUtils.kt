@@ -70,9 +70,18 @@ internal object VersionUtils {
 
     fun isPrerelease(raw: String?): Boolean = parse(raw)?.prerelease?.isNotEmpty() == true
 
+    // Family fork builds are tagged <upstream version>+family.<n>: the same upstream
+    // version with a higher n is newer, and the next upstream version outranks them all.
+    private val familyBuildPattern = Regex("\\+family\\.(\\d+)$")
+
+    private fun familyRevision(raw: String?): Long =
+        familyBuildPattern.find(normalize(raw))?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+
     fun isRemoteNewer(remote: String?, local: String?): Boolean {
         val remoteVersion = parse(remote) ?: return false
         val localVersion = parse(local) ?: return false
-        return remoteVersion > localVersion
+        val comparison = remoteVersion.compareTo(localVersion)
+        if (comparison != 0) return comparison > 0
+        return familyRevision(remote) > familyRevision(local)
     }
 }
