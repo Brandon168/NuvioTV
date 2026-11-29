@@ -430,6 +430,8 @@ class PlayerRuntimeController(
     internal var frameRateProbeJob: Job? = null
     internal var frameRateProbeToken: Long = 0L
     internal val afrPreflightGate = AfrPreflightGate()
+    /** The ExoPlayer start-up's AFR display switch; playback start waits for it ([startAfterDisplaySwitch]). */
+    internal var afrDisplaySwitch: Job? = null
     internal var hideAspectRatioIndicatorJob: Job? = null
     internal var hideStreamSourceIndicatorJob: Job? = null
     internal var partyRateNudge: Float? = null
