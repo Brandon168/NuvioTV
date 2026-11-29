@@ -20,8 +20,10 @@ on:
         required: false
         type: string
 
+# The build job runs upstream code with the signing key present (inherent to signing it) but only a
+# read-only token; publishing with the write token happens in a separate job that runs no repository code.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: family-release-${{ github.ref }}-${{ inputs.mode }}
@@ -32,6 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      upstream: ${{ steps.version.outputs.upstream }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -43,7 +48,7 @@ jobs:
           REQUESTED: ${{ inputs.revision }}
         run: |
           upstream="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -1)"
-          [[ -n "${upstream}" ]] || { echo "No versionName in app/build.gradle.kts" >&2; exit 1; }
+          [[ "${upstream}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Bad versionName '${upstream}'" >&2; exit 1; }
           if [[ -n "${REQUESTED}" ]]; then
             revision="${REQUESTED}"
           else
@@ -51,6 +56,7 @@ jobs:
               | sed -nE "s/^${upstream//./\\.}\+family\.([0-9]+)$/\1/p" | sort -n | tail -1)"
             revision=$(( ${last:-0} + 1 ))
           fi
+          [[ "${revision}" =~ ^[1-9][0-9]?$ ]] || { echo "revision must be 1..99, got '${revision}'" >&2; exit 1; }
           echo "upstream=${upstream}" >> "$GITHUB_OUTPUT"
           echo "revision=${revision}" >> "$GITHUB_OUTPUT"
           echo "tag=${upstream}+family.${revision}" >> "$GITHUB_OUTPUT"
@@ -94,15 +100,19 @@ jobs:
 
       - name: Test updater and build release APKs
         if: inputs.mode == 'release'
+        env:
+          REVISION: ${{ steps.version.outputs.revision }}
         run: >
-          ./gradlew -PfamilyRevision=${{ steps.version.outputs.revision }}
+          ./gradlew "-PfamilyRevision=${REVISION}"
           :app:testFullReleaseUnitTest --tests 'com.nuvio.tv.updater.*'
           :app:assembleFullRelease --stacktrace
 
       - name: Build benchmark APKs
         if: inputs.mode == 'benchmark'
+        env:
+          REVISION: ${{ steps.version.outputs.revision }}
         run: >
-          ./gradlew -PfamilyRevision=${{ steps.version.outputs.revision }}
+          ./gradlew "-PfamilyRevision=${REVISION}"
           :app:assembleFullBenchmark --stacktrace
 
       - name: Check APKs
@@ -123,10 +133,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish release
+      - name: Release notes
         if: inputs.mode == 'release'
         env:
-          TAG: ${{ steps.version.outputs.tag }}
           UPSTREAM: ${{ steps.version.outputs.upstream }}
         run: |
           {
@@ -135,5 +144,34 @@ jobs:
             echo "Patches on top of upstream:"
             git log --format='- %s' "refs/tags/${UPSTREAM}..HEAD" 2>/dev/null || true
           } > notes.md
-          gh release create "${TAG}" --target "${GITHUB_SHA}" --title "${TAG}" --notes-file notes.md --latest \
-            "${{ steps.apks.outputs.dir }}"/*.apk
+
+      - uses: actions/upload-artifact@v6
+        if: inputs.mode == 'release'
+        with:
+          name: release-notes
+          path: notes.md
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: inputs.mode == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: nuviotv-${{ needs.build.outputs.tag }}-release
+          path: apks
+      - uses: actions/download-artifact@v6
+        with:
+          name: release-notes
+          path: .
+      - name: Publish release
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          gh release create "${TAG}" -R "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --title "${TAG}" \
+            --notes-file notes.md --latest apks/*.apk
