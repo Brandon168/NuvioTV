@@ -15,6 +15,7 @@ import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.data.local.BingeGroupCacheDataStore
+import com.nuvio.tv.data.local.FrameRateMatchingMode
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.data.local.PlayerPreference
 import com.nuvio.tv.data.local.PlayerSettingsDataStore
@@ -38,14 +39,27 @@ import javax.inject.Inject
 /** How long a Continue Watching card must keep focus before its sources are searched. */
 private const val CONTINUE_WATCHING_PREFETCH_DWELL_MS = 500L
 
-/** How long a preload outlives its card's focus, so the press that took the focus can still claim it. */
-private const val CONTINUE_WATCHING_PRELOAD_GRACE_MS = 5_000L
+/**
+ * How long a preload outlives the focus that started it, so the press that took the focus (and the
+ * detail page's play button after a card or row press) can still claim it.
+ */
+private const val PRELOAD_GRACE_MS = 10_000L
+
+/** What a focused play target would start: the same search and resume point the stream screen uses. */
+internal data class PlaybackPrefetchTarget(
+    val type: String,
+    val videoId: String,
+    val season: Int?,
+    val episode: Int?,
+    val contentId: String?,
+    val resumePositionMs: Long
+)
 
 internal interface ContinueWatchingStreamPrefetcher {
-    fun prefetch(item: ContinueWatchingItem)
+    fun prefetch(target: PlaybackPrefetchTarget)
 
-    /** The card lost focus or left the screen. */
-    fun release(item: ContinueWatchingItem)
+    /** The target lost focus or left the screen. */
+    fun release(target: PlaybackPrefetchTarget)
 }
 
 internal val LocalContinueWatchingStreamPrefetcher =
@@ -71,15 +85,15 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
     private var pendingRelease: Job? = null
     private var pendingReleaseVideoId: String? = null
 
-    override fun prefetch(item: ContinueWatchingItem) {
-        val request = item.toPrefetchRequest() ?: return
+    override fun prefetch(target: PlaybackPrefetchTarget) {
+        val request = target
         lastFocusedVideoId = request.videoId
         pendingRelease?.cancel()
         pendingRelease = null
         // Focus moved to another card: the previous card's preload is not going to be pressed.
         pendingReleaseVideoId?.takeIf { it != request.videoId }?.let(StreamStartupPreloader::release)
         pendingReleaseVideoId = null
-        Log.d(TAG, "Prefetching sources for Continue Watching item ${request.videoId}")
+        Log.d(TAG, "Prefetching sources for play target ${request.videoId}")
         pickJob?.cancel()
         pickJob = viewModelScope.launch {
             runCatching { preloadTopStream(request) }
@@ -90,13 +104,13 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
         }
     }
 
-    override fun release(item: ContinueWatchingItem) {
-        val request = item.toPrefetchRequest() ?: return
+    override fun release(target: PlaybackPrefetchTarget) {
+        val request = target
         if (request.videoId != lastFocusedVideoId) return
         pendingRelease?.cancel()
         pendingReleaseVideoId = request.videoId
         pendingRelease = viewModelScope.launch {
-            delay(CONTINUE_WATCHING_PRELOAD_GRACE_MS)
+            delay(PRELOAD_GRACE_MS)
             if (lastFocusedVideoId == request.videoId) {
                 pickJob?.cancel()
                 lastFocusedVideoId = null
@@ -110,7 +124,7 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
      * Runs the stream screen's search for the item (which keeps it in the repository's search
      * sessions for the press), then preloads the stream its auto-play would start.
      */
-    private suspend fun preloadTopStream(request: PrefetchRequest) {
+    private suspend fun preloadTopStream(request: PlaybackPrefetchTarget) {
         val searchStartedAt = android.os.SystemClock.elapsedRealtime()
         val settings = playerSettingsDataStore.playerSettings.first()
         // Same inputs as StreamScreenViewModel's auto-play pick; anything it would not auto-play
@@ -173,38 +187,15 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
             owner = request.videoId,
             url = url,
             headers = pick.behaviorHints?.proxyHeaders?.request,
-            resumePositionMs = request.resumePositionMs
+            resumePositionMs = request.resumePositionMs,
+            filename = pick.behaviorHints?.filename,
+            probeFrameRate = settings.frameRateMatchingMode != FrameRateMatchingMode.OFF
         )
-    }
-
-    private fun ContinueWatchingItem.toPrefetchRequest(): PrefetchRequest? = when (this) {
-        is ContinueWatchingItem.InProgress -> PrefetchRequest(
-            progress.contentType,
-            progress.videoId,
-            progress.season,
-            progress.episode,
-            progress.contentId,
-            progress.position.coerceAtLeast(0L)
-        )
-        is ContinueWatchingItem.NextUp -> if (info.hasAired) {
-            PrefetchRequest(info.contentType, info.videoId, info.season, info.episode, info.contentId, 0L)
-        } else {
-            null
-        }
     }
 
     private companion object {
         const val TAG = "CwStreamPrefetch"
     }
-
-    private data class PrefetchRequest(
-        val type: String,
-        val videoId: String,
-        val season: Int?,
-        val episode: Int?,
-        val contentId: String?,
-        val resumePositionMs: Long
-    )
 }
 
 @Composable
@@ -213,22 +204,63 @@ internal fun ContinueWatchingStreamPrefetchProvider(content: @Composable () -> U
     CompositionLocalProvider(LocalContinueWatchingStreamPrefetcher provides viewModel, content = content)
 }
 
+internal fun ContinueWatchingItem.toPlaybackPrefetchTarget(): PlaybackPrefetchTarget? = when (this) {
+    is ContinueWatchingItem.InProgress -> PlaybackPrefetchTarget(
+        type = progress.contentType,
+        videoId = progress.videoId,
+        season = progress.season,
+        episode = progress.episode,
+        contentId = progress.contentId,
+        resumePositionMs = progress.position.coerceAtLeast(0L)
+    )
+    is ContinueWatchingItem.NextUp -> if (info.hasAired) {
+        PlaybackPrefetchTarget(
+            type = info.contentType,
+            videoId = info.videoId,
+            season = info.season,
+            episode = info.episode,
+            contentId = info.contentId,
+            resumePositionMs = 0L
+        )
+    } else {
+        null
+    }
+}
+
 /** Prefetches [item]'s sources once it has stayed focused for the dwell time. */
 @Composable
 internal fun ContinueWatchingFocusPrefetchEffect(item: ContinueWatchingItem, isFocused: Boolean) {
-    val prefetcher = LocalContinueWatchingStreamPrefetcher.current ?: return
     val availability = LocalPlaybackAvailability.current
     val latestAvailability by rememberUpdatedState(availability)
-    LaunchedEffect(item, isFocused) {
-        if (!isFocused) return@LaunchedEffect
+    PlaybackFocusPrefetchEffect(
+        target = item.toPlaybackPrefetchTarget(),
+        isFocused = isFocused,
+        canStream = { latestAvailability.canStream(item) }
+    )
+}
+
+/**
+ * Prefetches (and preloads) what pressing a focused play control would start, once it has kept
+ * focus for the dwell time: Continue Watching cards and the detail page's play button.
+ */
+@Composable
+internal fun PlaybackFocusPrefetchEffect(
+    target: PlaybackPrefetchTarget?,
+    isFocused: Boolean,
+    canStream: () -> Boolean = { true }
+) {
+    val prefetcher = LocalContinueWatchingStreamPrefetcher.current ?: return
+    val latestCanStream by rememberUpdatedState(canStream)
+    LaunchedEffect(target, isFocused) {
+        if (!isFocused || target == null) return@LaunchedEffect
         delay(CONTINUE_WATCHING_PREFETCH_DWELL_MS)
-        if (!latestAvailability.canStream(item)) return@LaunchedEffect
-        prefetcher.prefetch(item)
-        // Runs when focus moves on or the card leaves (a press navigates away, too).
+        if (!latestCanStream()) return@LaunchedEffect
+        prefetcher.prefetch(target)
+        // Runs when focus moves on or the control leaves (a press navigates away, too).
         try {
             awaitCancellation()
         } finally {
-            prefetcher.release(item)
+            prefetcher.release(target)
         }
     }
 }
