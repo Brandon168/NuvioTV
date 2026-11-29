@@ -453,6 +453,7 @@ fun ContinueWatchingCard(
     cornerRadius: Dp = NuvioTheme.radii.md,
     posterTitleOverride: TextStyle? = null
 ) {
+    ContinueWatchingFocusPrefetchEffect(item, isFocused)
     val isPosterStyle = cardStyle == ContinueWatchingCardStyle.POSTER
     val isWideStyle = cardStyle == ContinueWatchingCardStyle.WIDE
     val effectiveEpisodeThumbnails =

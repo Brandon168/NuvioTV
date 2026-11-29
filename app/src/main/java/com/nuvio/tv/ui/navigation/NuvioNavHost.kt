@@ -1,6 +1,7 @@
 package com.nuvio.tv.ui.navigation
 
 import com.nuvio.tv.ui.theme.NuvioMotion
+import com.nuvio.tv.ui.components.ContinueWatchingStreamPrefetchProvider
 import com.nuvio.tv.ui.components.PlaybackAvailabilityProvider
 import com.nuvio.tv.ui.components.LocalPlaybackAvailability
 import com.nuvio.tv.ui.components.canStream
@@ -69,12 +70,14 @@ fun NuvioNavHost(
     hideBuiltInHeaders: Boolean = false
 ) {
     PlaybackAvailabilityProvider {
-        // The NavController keeps its back stack ViewModels in the store of the owner it is
-        // composed under, so use the session store when MainActivity provides one.
-        val navViewModelStoreOwner = LocalNavViewModelStoreOwner.current
-            ?: checkNotNull(LocalViewModelStoreOwner.current)
-        CompositionLocalProvider(LocalViewModelStoreOwner provides navViewModelStoreOwner) {
-            PlaybackNavHost(navController, startDestination, hideBuiltInHeaders)
+        ContinueWatchingStreamPrefetchProvider {
+            // The NavController keeps its back stack ViewModels in the store of the owner it is
+            // composed under, so use the session store when MainActivity provides one.
+            val navViewModelStoreOwner = LocalNavViewModelStoreOwner.current
+                ?: checkNotNull(LocalViewModelStoreOwner.current)
+            CompositionLocalProvider(LocalViewModelStoreOwner provides navViewModelStoreOwner) {
+                PlaybackNavHost(navController, startDestination, hideBuiltInHeaders)
+            }
         }
     }
 }
