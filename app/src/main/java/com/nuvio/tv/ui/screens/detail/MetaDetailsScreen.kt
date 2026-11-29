@@ -1327,6 +1327,19 @@ private fun MetaDetailsContent(
         )
     }
     val isPlayEnabled = playbackAvailability.canStream(meta.apiType, heroVideo?.id ?: meta.id, meta.id, heroVideo)
+    // What the hero play button starts, so focusing it can preload the stream before the press.
+    val heroPrefetchTarget = remember(meta.apiType, meta.id, heroVideo, nextToWatch) {
+        val targetVideoId = heroVideo?.id ?: meta.id
+        com.nuvio.tv.ui.components.PlaybackPrefetchTarget(
+            type = meta.apiType,
+            videoId = targetVideoId,
+            season = heroVideo?.season,
+            episode = heroVideo?.episode,
+            contentId = meta.id,
+            resumePositionMs = nextToWatch?.takeIf { it.isResume }?.watchProgress
+                ?.takeIf { it.videoId == targetVideoId }?.position?.coerceAtLeast(0L) ?: 0L
+        )
+    }
     val canPlayEpisode = remember(playbackAvailability, meta.apiType, meta.id) {
         { video: Video -> playbackAvailability.canStream(meta.apiType, video.id, meta.id, video) }
     }
@@ -2477,6 +2490,7 @@ private fun MetaDetailsContent(
             item(key = "hero", contentType = "hero") {
                 Box(modifier = Modifier.bringIntoViewResponder(heroNoScrollResponder)) {
                     HeroContentSection(
+                        playPrefetchTarget = heroPrefetchTarget.takeIf { !shufflePoolEmpty },
                         meta = meta,
                         nextEpisode = nextEpisode,
                         nextToWatch = nextToWatch,

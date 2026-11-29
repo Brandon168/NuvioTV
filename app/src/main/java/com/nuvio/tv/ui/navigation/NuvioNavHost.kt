@@ -94,10 +94,10 @@ private fun PlaybackNavHost(
         return from.startsWith("stream/") && to.startsWith("player/")
     }
 
-    // Continue Watching presses go Home -> stream screen, which then auto-plays; a cross-fade there
-    // only delays the start on slow TV boxes, the stream screen shows its loading overlay at once.
+    // Continue Watching and detail-page play presses go to the stream screen, which then auto-plays;
+    // a cross-fade there only delays the start on slow TV boxes, the screen shows its loading overlay at once.
     fun isHomeToStream(from: String, to: String): Boolean {
-        return from == Screen.Home.route && to.startsWith("stream/")
+        return (from == Screen.Home.route || from.startsWith("detail/")) && to.startsWith("stream/")
     }
 
     fun isPlayerToStream(from: String, to: String): Boolean {

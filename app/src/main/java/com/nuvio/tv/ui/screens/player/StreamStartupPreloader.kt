@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import com.nuvio.tv.core.player.FrameRateUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -132,7 +133,9 @@ internal object StreamStartupPreloader {
         owner: String,
         url: String,
         headers: Map<String, String>?,
-        resumePositionMs: Long
+        resumePositionMs: Long,
+        filename: String? = null,
+        probeFrameRate: Boolean = false
     ) {
         val request = PlayerMediaSourceFactory.normalizePlaybackRequest(url, headers)
         val scheme = Uri.parse(request.url).scheme?.lowercase()
@@ -147,7 +150,10 @@ internal object StreamStartupPreloader {
         }
         val appContext = context.applicationContext
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            run(appContext, preload, request.url, request.headers, resumePositionMs.coerceAtLeast(0L))
+            run(
+                appContext, preload, request.url, request.headers, resumePositionMs.coerceAtLeast(0L),
+                filename, probeFrameRate
+            )
         }
         preload.job = job
         job.start()
@@ -192,7 +198,9 @@ internal object StreamStartupPreloader {
         preload: StreamStartupPreload,
         url: String,
         headers: Map<String, String>,
-        resumePositionMs: Long
+        resumePositionMs: Long,
+        filename: String?,
+        probeFrameRate: Boolean
     ) {
         val startedAt = SystemClock.elapsedRealtime()
         val factory = PlayerPlaybackNetworking.createDataSourceFactory(context, headers)
@@ -237,7 +245,8 @@ internal object StreamStartupPreloader {
                 if (clusterPosition != null && ranges.none { it.contains(clusterPosition) }) {
                     val source = factory.createDataSource()
                     live = source
-                    source.open(DataSpec.Builder().setUri(uri).setPosition(clusterPosition).build())
+                    val opened = source.open(DataSpec.Builder().setUri(uri).setPosition(clusterPosition).build())
+                    rememberResponse(preload, source, opened, position = clusterPosition)
                     val cluster = readRange(preload, source, clusterPosition, RESUME_CLUSTER_BYTES)
                     ranges += cluster
                     if (cluster.length == RESUME_CLUSTER_BYTES) {
@@ -256,6 +265,11 @@ internal object StreamStartupPreloader {
                     "resumeMs=$resumePositionMs matroska=${layout != null} " +
                     "ranges=${preload.ranges.joinToString { "${it.start}+${it.length}" }} total=${preload.totalLength}"
             )
+            // The player's AFR preflight would fetch this same head again (warmup + 4 MB probe) before
+            // it starts; probing the bytes already here fills its frame-rate cache before the press.
+            if (probeFrameRate && layout != null) {
+                probeFrameRateFromHead(context, preload, url, headers, head, filename)
+            }
         } catch (e: CancellationException) {
             live?.let(::closeQuietly)
             throw e
@@ -277,6 +291,46 @@ internal object StreamStartupPreloader {
         release(preload.owner)
     }
 
+    private fun probeFrameRateFromHead(
+        context: Context,
+        preload: StreamStartupPreload,
+        url: String,
+        headers: Map<String, String>,
+        head: StreamStartupPreload.Range,
+        filename: String?
+    ) {
+        if (FrameRateUtils.getCachedFrameRate(url, headers, filename) != null) return
+        val startedAt = SystemClock.elapsedRealtime()
+        val file = try {
+            java.io.File.createTempFile("afr_preload_", ".tmp", context.cacheDir)
+        } catch (e: Exception) {
+            return
+        }
+        try {
+            file.outputStream().use { it.write(head.bytes, 0, head.length) }
+            val detection = FrameRateUtils.probeMkvFromHeadAndSparseTracks(
+                context = context,
+                targetUrl = url,
+                headers = FrameRateUtils.streamHeadersForAfrProbe(headers),
+                tempFile = file,
+                rangeSatisfied = true,
+                isCancelled = { preload.released }
+            )
+            if (detection != null) {
+                FrameRateUtils.cacheFrameRate(url, headers, detection, filename)
+            }
+            Log.i(
+                PRELOAD_TAG,
+                "AFR frame rate from preloaded head for ${preload.owner}: ${detection?.snapped ?: "none"} " +
+                    "in ${SystemClock.elapsedRealtime() - startedAt}ms"
+            )
+        } catch (e: Exception) {
+            Log.w(PRELOAD_TAG, "AFR probe on preloaded head failed: ${e.message}")
+        } finally {
+            runCatching { file.delete() }
+        }
+    }
+
     private fun rememberResponse(preload: StreamStartupPreload, source: DataSource, opened: Long, position: Long) {
         preload.resolvedUri = source.uri
         preload.responseHeaders = source.responseHeaders
@@ -284,6 +338,10 @@ internal object StreamStartupPreloader {
             ?: if (opened != C.LENGTH_UNSET.toLong()) position + opened else null
         total?.let { preload.totalLength = it }
     }
+
+    private fun contentLength(headers: Map<String, List<String>>): Long? =
+        headers.entries.firstOrNull { it.key.equals("Content-Length", ignoreCase = true) }
+            ?.value?.firstOrNull()?.trim()?.toLongOrNull()
 
     private fun totalFromContentRange(headers: Map<String, List<String>>): Long? {
         val value = headers.entries.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
@@ -306,7 +364,9 @@ internal object StreamStartupPreloader {
             if (rememberTotal) {
                 preload.resolvedUri = source.uri
                 preload.responseHeaders = source.responseHeaders
-                totalFromContentRange(source.responseHeaders)?.let { preload.totalLength = it }
+                // A server that ignores Range answers 200 with the whole file's Content-Length.
+                (totalFromContentRange(source.responseHeaders) ?: contentLength(source.responseHeaders))
+                    ?.let { preload.totalLength = it }
             }
             return readRange(preload, source, position, length)
         } finally {

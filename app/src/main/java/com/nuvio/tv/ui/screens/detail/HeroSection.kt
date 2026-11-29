@@ -129,9 +129,15 @@ fun HeroContentSection(
     onHeroActionFocused: () -> Unit = {},
     onPlayFocusRestored: () -> Unit = {},
     onShowFullDescription: () -> Unit = {},
-    onTruncationChanged: (Boolean) -> Unit = {}
+    onTruncationChanged: (Boolean) -> Unit = {},
+    playPrefetchTarget: com.nuvio.tv.ui.components.PlaybackPrefetchTarget? = null
 ) {
     val context = LocalContext.current
+    var isPlayButtonFocused by remember { mutableStateOf(false) }
+    com.nuvio.tv.ui.components.PlaybackFocusPrefetchEffect(
+        target = playPrefetchTarget?.takeIf { isPlayEnabled },
+        isFocused = isPlayButtonFocused
+    )
     val isSeriesApi = remember(meta.apiType) {
         meta.apiType.equals("series", ignoreCase = true) || meta.apiType.equals("tv", ignoreCase = true)
     }
@@ -262,6 +268,7 @@ fun HeroContentSection(
                             text = if (isPlayEnabled) nextToWatch?.displayText else stringResource(R.string.playback_unavailable),
                             enabled = isPlayEnabled,
                             onClick = onPlayClick,
+                            modifier = Modifier.onFocusChanged { isPlayButtonFocused = it.isFocused },
                             onLongPress = onPlayLongPress,
                             focusRequester = playButtonFocusRequester,
                             restoreFocusToken = restorePlayFocusToken,
