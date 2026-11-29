@@ -1001,8 +1001,10 @@ internal fun PlayerRuntimeController.maybeScheduleFirstFrameWatchdog() {
                 )
             ) == PlayerFirstFrameWatchdogPolicy.RecoveryAction.ForcePlayWhenReady
         ) {
-            livePlayer.playWhenReady = true
-            livePlayer.play()
+            startAfterDisplaySwitch(livePlayer) {
+                livePlayer.playWhenReady = true
+                livePlayer.play()
+            }
             return@launch
         }
         if (!livePlayer.playWhenReady) return@launch
