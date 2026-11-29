@@ -1,0 +1,9 @@
+[Unit]
+Description=Rebase the NuvioTV family fork onto upstream's latest stable release and publish it
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/nuvio-family/sync-upstream.sh
+TimeoutStartSec=2h
+Nice=10
