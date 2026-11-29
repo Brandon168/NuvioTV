@@ -91,6 +91,18 @@ jobs:
             echo "NUVIO_RELEASE_STORE_PASSWORD=${RELEASE_STORE_PASSWORD}"
           } >> local.properties
 
+      - name: Apply family branding
+        # Badged launcher icons/banners replace upstream's files (fail loudly if upstream renamed one;
+        # regenerate with family/badge-res.py); the app_name override sits in the full / benchmark source sets.
+        run: |
+          (cd family/res && find . -type f) | while read -r f; do
+            [[ -e "app/src/main/res/${f}" ]] || { echo "Upstream no longer has res/${f#./}; rerun family/badge-res.py" >&2; exit 1; }
+          done
+          cp -r family/res/. app/src/main/res/
+          mkdir -p app/src/full/res app/src/benchmark/res
+          cp -r family/res-full/. app/src/full/res/
+          cp -r family/res-benchmark/. app/src/benchmark/res/
+
       - name: Fetch Usenet Android sidecars
         # Upstream versions after 1.1.1 ship Usenet sidecars that must be fetched before the build.
         if: hashFiles('native/usenet/scripts/fetch_prebuilts.py') != ''

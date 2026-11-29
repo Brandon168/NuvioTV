@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Label of the side-by-side benchmark build (com.nuvio.tv.debug); copied into app/src/benchmark/res. -->
+<resources>
+    <string name="app_name">Nuvio Test</string>
+</resources>

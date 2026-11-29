@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Family fork label; the release workflow copies this into app/src/full/res (overrides main's app_name). -->
+<resources>
+    <string name="app_name">Nuvio Family</string>
+</resources>
