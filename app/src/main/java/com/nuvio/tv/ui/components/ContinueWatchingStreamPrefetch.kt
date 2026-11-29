@@ -46,7 +46,7 @@ private const val CONTINUE_WATCHING_PREFETCH_DWELL_MS = 500L
 private const val PRELOAD_GRACE_MS = 10_000L
 
 /** What a focused play target would start: the same search and resume point the stream screen uses. */
-internal data class PlaybackPrefetchTarget(
+data class PlaybackPrefetchTarget(
     val type: String,
     val videoId: String,
     val season: Int?,
