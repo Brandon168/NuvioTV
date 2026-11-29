@@ -1,0 +1,139 @@
+name: Family release
+
+# Builds the full-flavor APKs of the family branch and publishes them as a GitHub release
+# that the in-app updater (BuildConfig.GITHUB_OWNER/GITHUB_REPO) picks up.
+# mode=benchmark builds the side-by-side com.nuvio.tv.debug test APKs as an artifact only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: release (publish a family release) or benchmark (test APK artifact only)
+        required: true
+        type: choice
+        options:
+          - release
+          - benchmark
+        default: release
+      revision:
+        description: Family revision n for <upstream>+family.<n>; empty = next free one
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: family-release-${{ github.ref }}-${{ inputs.mode }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Pick version
+        id: version
+        env:
+          REQUESTED: ${{ inputs.revision }}
+        run: |
+          upstream="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -1)"
+          [[ -n "${upstream}" ]] || { echo "No versionName in app/build.gradle.kts" >&2; exit 1; }
+          if [[ -n "${REQUESTED}" ]]; then
+            revision="${REQUESTED}"
+          else
+            last="$(gh release list -R "${GITHUB_REPOSITORY}" -L 100 --json tagName --jq '.[].tagName' \
+              | sed -nE "s/^${upstream//./\\.}\+family\.([0-9]+)$/\1/p" | sort -n | tail -1)"
+            revision=$(( ${last:-0} + 1 ))
+          fi
+          echo "upstream=${upstream}" >> "$GITHUB_OUTPUT"
+          echo "revision=${revision}" >> "$GITHUB_OUTPUT"
+          echo "tag=${upstream}+family.${revision}" >> "$GITHUB_OUTPUT"
+          echo "Building ${upstream}+family.${revision}"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure build properties
+        env:
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.LOCAL_PROPERTIES_BASE64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.NUVIO_RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEY_ALIAS: ${{ secrets.NUVIO_RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.NUVIO_RELEASE_KEY_PASSWORD }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.NUVIO_RELEASE_STORE_PASSWORD }}
+        run: |
+          for name in LOCAL_PROPERTIES_BASE64 RELEASE_KEYSTORE_BASE64 RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD RELEASE_STORE_PASSWORD; do
+            [[ -n "${!name}" ]] || { echo "Missing secret for ${name}" >&2; exit 1; }
+          done
+          keystore_path="${RUNNER_TEMP}/family-release.jks"
+          printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${keystore_path}"
+          printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+          {
+            echo
+            echo "NUVIO_RELEASE_STORE_FILE=${keystore_path}"
+            echo "NUVIO_RELEASE_KEY_ALIAS=${RELEASE_KEY_ALIAS}"
+            echo "NUVIO_RELEASE_KEY_PASSWORD=${RELEASE_KEY_PASSWORD}"
+            echo "NUVIO_RELEASE_STORE_PASSWORD=${RELEASE_STORE_PASSWORD}"
+          } >> local.properties
+
+      - name: Fetch Usenet Android sidecars
+        # Upstream versions after 1.1.1 ship Usenet sidecars that must be fetched before the build.
+        if: hashFiles('native/usenet/scripts/fetch_prebuilts.py') != ''
+        run: |
+          python3 native/usenet/scripts/fetch_prebuilts.py
+          python3 native/usenet/scripts/check_prebuilts.py
+
+      - name: Test updater and build release APKs
+        if: inputs.mode == 'release'
+        run: >
+          ./gradlew -PfamilyRevision=${{ steps.version.outputs.revision }}
+          :app:testFullReleaseUnitTest --tests 'com.nuvio.tv.updater.*'
+          :app:assembleFullRelease --stacktrace
+
+      - name: Build benchmark APKs
+        if: inputs.mode == 'benchmark'
+        run: >
+          ./gradlew -PfamilyRevision=${{ steps.version.outputs.revision }}
+          :app:assembleFullBenchmark --stacktrace
+
+      - name: Check APKs
+        id: apks
+        run: |
+          dir="app/build/outputs/apk/full/${{ inputs.mode }}"
+          ls -l "${dir}"
+          for abi in armeabi-v7a arm64-v8a x86 x86_64 universal; do
+            apk="${dir}/app-full-${abi}-${{ inputs.mode }}.apk"
+            [[ -s "${apk}" ]] || { echo "Missing ${apk}" >&2; exit 1; }
+          done
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nuviotv-${{ steps.version.outputs.tag }}-${{ inputs.mode }}
+          path: ${{ steps.apks.outputs.dir }}/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish release
+        if: inputs.mode == 'release'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          UPSTREAM: ${{ steps.version.outputs.upstream }}
+        run: |
+          {
+            echo "Family build of NuvioTV ${UPSTREAM} (upstream: https://github.com/NuvioMedia/NuvioTV/releases/tag/${UPSTREAM})."
+            echo
+            echo "Patches on top of upstream:"
+            git log --format='- %s' "refs/tags/${UPSTREAM}..HEAD" 2>/dev/null || true
+          } > notes.md
+          gh release create "${TAG}" --target "${GITHUB_SHA}" --title "${TAG}" --notes-file notes.md --latest \
+            "${{ steps.apks.outputs.dir }}"/*.apk
