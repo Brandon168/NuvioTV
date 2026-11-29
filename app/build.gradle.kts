@@ -362,6 +362,14 @@ android {
     }
 }
 
+// Family fork builds: -PfamilyRevision=<n> versions the APK <upstream>+family.<n> with
+// versionCode <upstream code>*100+<n>, newer than the upstream release it is built on.
+providers.gradleProperty("familyRevision").orNull?.toInt()?.let { revision ->
+    require(revision in 1..99) { "familyRevision must be 1..99" }
+    android.defaultConfig.versionCode = checkNotNull(android.defaultConfig.versionCode) * 100 + revision
+    android.defaultConfig.versionName = "${android.defaultConfig.versionName}+family.$revision"
+}
+
 androidComponents {
     onVariants(selector().withBuildType("debug")) { variant ->
         val isPlaystore = variant.productFlavors.any { it.second == "playstore" }
