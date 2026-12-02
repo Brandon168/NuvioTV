@@ -98,14 +98,6 @@ private const val PLAYER_REBUILD_SETTLE_DELAY_MS = 120L
 private const val ADAPTIVE_QUALITY_INCREASE_MIN_DURATION_MS = 2_000
 private const val ADAPTIVE_INITIAL_BITRATE_ESTIMATE_BPS = 25_000_000L
 
-// ── Fast start (family) ─────────────────────────────────────────────────────
-// Press -> first picture on a preloaded 4K remux sat ~0.6 s in ExoPlayer's start gate: stock
-// DefaultLoadControl waits for 2500 ms of buffered video before it leaves STATE_BUFFERING, and
-// with the stream head already preloaded the bytes for that much video land long after the
-// decoder is open. Start on a fraction of a second instead; keep a real gate only for a
-// rebuffer, where network headroom is what stops the next stall.
-internal const val FAST_START_BUFFER_FOR_PLAYBACK_MS = 400
-internal const val FAST_START_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
 // ── Startup trace (family) ──────────────────────────────────────────────────
 // One line per stage, elapsed from the remote press, so the next round of work goes at the
 // step that actually costs the time instead of the one that looks expensive.
@@ -116,10 +108,6 @@ private fun PlayerRuntimeController.startupTrace(step: String) {
         ?.let { System.currentTimeMillis() - it } ?: -1L
     Log.i("StartupTrace", "$step press+${sincePress}ms init+${sinceInit}ms")
 }
-
-// Stock DefaultLoadControl's own min/max stay: min only bounds how long a pause keeps filling.
-private const val FAST_START_MIN_BUFFER_MS = 15_000
-private const val FAST_START_MAX_BUFFER_MS = 50_000
 
 internal data class StartupSubtitlePreparation(
     val fetchedSubtitles: List<Subtitle>,
@@ -615,17 +603,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                 Log.i(
                     PlayerRuntimeController.TAG,
                     "BUFFER_GATE: engine=exo-stock master=off; DefaultLoadControl " +
-                            "(start=$FAST_START_BUFFER_FOR_PLAYBACK_MS ms after rebuffer=" +
-                            "$FAST_START_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS ms, 1.5s back buffer, no VOD cache) host=${url.safeHost()}"
+                            "(1.5s back buffer, no VOD cache) host=${url.safeHost()}"
                 )
                 DefaultLoadControl.Builder()
                     .setBackBuffer(1_500, /* retainBackBufferFromKeyframe = */ true)
-                    .setBufferDurationsMs(
-                        /* minBufferMs = */ FAST_START_MIN_BUFFER_MS,
-                        /* maxBufferMs = */ FAST_START_MAX_BUFFER_MS,
-                        /* bufferForPlaybackMs = */ FAST_START_BUFFER_FOR_PLAYBACK_MS,
-                        /* bufferForPlaybackAfterRebufferMs = */ FAST_START_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
-                    )
                     .build()
             }
             _loadControl = loadControl
