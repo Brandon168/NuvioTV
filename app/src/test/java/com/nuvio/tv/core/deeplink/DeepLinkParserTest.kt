@@ -15,6 +15,19 @@ class DeepLinkParserTest {
     }
 
     @Test
+    fun parsesPlayDeepLink() {
+        assertEquals(
+            AppDeepLink.Play(type = "movie", id = "tt0371746", profile = "Main"),
+            DeepLinkParser.parse("nuvio://play/movie/tt0371746?profile=Main")
+        )
+        assertEquals(
+            AppDeepLink.Play(type = "series", id = "tt0944947", profile = null),
+            DeepLinkParser.parse("nuvio://play/show/imdb:tt0944947")
+        )
+        assertNull(DeepLinkParser.parse("nuvio://play/movie"))
+    }
+
+    @Test
     fun parsesPartyInviteDeepLink() {
         assertEquals(AppDeepLink.Party("ABC234"), DeepLinkParser.parse("nuvio://party/abc234"))
         assertEquals(AppDeepLink.Party("ABC234"), DeepLinkParser.parse("nuvio://party?code=ABC-234"))
