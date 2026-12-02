@@ -164,12 +164,15 @@ jobs:
 
       - name: Unit tests (benchmark)
         # After the artifact upload, so a test failure still leaves the APKs to look at.
+        # One retry: upstream has flaky unit tests (TraktAuthServiceTest > refresh token 400 fails
+        # on maybe half the runs with the identical tree). A real regression fails twice.
         if: inputs.mode == 'benchmark'
         env:
           REVISION: ${{ steps.version.outputs.revision }}
-        run: >
-          ./gradlew "-PfamilyRevision=${REVISION}"
-          :app:testFullBenchmarkUnitTest --stacktrace
+        run: |
+          ./gradlew "-PfamilyRevision=${REVISION}" :app:testFullBenchmarkUnitTest --stacktrace && exit 0
+          echo "::warning::benchmark unit tests failed on the first attempt; retrying once (known flaky upstream tests)"
+          ./gradlew "-PfamilyRevision=${REVISION}" :app:testFullBenchmarkUnitTest --stacktrace
 
       - name: Release notes
         if: inputs.mode == 'release'
