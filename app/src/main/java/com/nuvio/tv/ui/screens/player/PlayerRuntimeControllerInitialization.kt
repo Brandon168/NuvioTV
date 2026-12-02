@@ -101,6 +101,16 @@ private const val PLAYER_REBUILD_SETTLE_DELAY_MS = 120L
 private const val ADAPTIVE_QUALITY_INCREASE_MIN_DURATION_MS = 2_000
 private const val ADAPTIVE_INITIAL_BITRATE_ESTIMATE_BPS = 25_000_000L
 
+// ── Startup trace (family) ──────────────────────────────────────────────────
+// One line per stage, elapsed from the remote press, so the next round of work goes at the
+// step that actually costs the time instead of the one that looks expensive.
+private fun PlayerRuntimeController.startupTrace(step: String) {
+    val press = launchStartedAtElapsedMs ?: return
+    val sincePress = SystemClock.elapsedRealtime() - press
+    val sinceInit = playerInitializationStartedAtMs.takeIf { it > 0L }
+        ?.let { System.currentTimeMillis() - it } ?: -1L
+    Log.i("StartupTrace", "$step press+${sincePress}ms init+${sinceInit}ms")
+}
 internal data class StartupSubtitlePreparation(
     val fetchedSubtitles: List<Subtitle>,
     val attachedSubtitles: List<Subtitle>,
@@ -238,6 +248,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             forceDv7ToHevc = false
             mpvDelayStartAfterAfrSwitch = false
             playerInitializationStartedAtMs = System.currentTimeMillis()
+            startupTrace("init_start")
             // Reset per playback; only the ExoPlayer custom-buffer path sets a real value.
             effectiveBackBufferDurationMs = 0
             currentBitrateAwareLoadControl = null
@@ -1050,6 +1061,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     ).let { autoSyncExtractorsFactory(it, url, headers) } // AutoSync hook
             configureBdavAutoSync() // AutoSync hook for Blu-ray clips
 
+            startupTrace("ready_to_build")
             setLoadingStatus(
                 phase = "building_player",
                 message = context.getString(R.string.player_loading_building)
@@ -1123,6 +1135,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             } else {
                 buildDefaultPlayer()
             }
+            startupTrace("player_built")
             _loadControl = loadControl
             activePlayerUsesLibass = useLibass
             libassPipelineSwitchInFlight = false
@@ -1204,6 +1217,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     bluray = currentStreamBluray,
                     clearKeys = currentClearKeys
                 )
+                startupTrace("media_source")
 
                 if (initialResumePosition > 0L) {
                     setMediaSource(initialMediaSource, initialResumePosition)
@@ -1227,6 +1241,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 playWhenReady = false
                 com.nuvio.tv.core.usenet.UsenetStartupDiagnostics.attach(this, context)
                 com.nuvio.tv.core.usenet.UsenetStartupDiagnostics.mark(currentStreamUrl, "prepare")
+                startupTrace("prepare")
                 prepare()
 
                 addListener(object : Player.Listener {
@@ -1541,6 +1556,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
+                        if (!hasRenderedFirstFrame) startupTrace("tracks")
                         updateAvailableTracks(tracks)
                     }
 
@@ -1555,7 +1571,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                     override fun onRenderedFirstFrame() {
                         val isFirstFrame = !hasRenderedFirstFrame  // capture BEFORE flipping
                         hasRenderedFirstFrame = true
-                        if (isFirstFrame) recordPlayedRelease()
+                        if (isFirstFrame) {
+                            recordPlayedRelease()
+                            startupTrace("first_frame")
+                        }
                         tunneledFirstFrameAssumed = false
                         mediaSourceFactory.unlockStartupPrefetch()
                         if (isFirstFrame && _uiState.value.postPlayDismissedForCurrentEpisode) {
