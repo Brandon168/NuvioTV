@@ -147,15 +147,17 @@ private fun CustomBufferControls(
         onValueChange = { seconds -> onUpdate { setBufferMaxBufferMs(maxOf(seconds, minBufferSeconds) * 1000) } }
     )
 
+    // Sub-second steps: the start gate is the single biggest chunk of press-to-picture (family).
     SliderSettingsItem(
         title = stringResource(R.string.playback_buffer_initial),
         subtitle = stringResource(R.string.playback_buffer_initial_sub),
-        value = buffer.bufferForPlaybackMs / 1000,
-        valueText = "${buffer.bufferForPlaybackMs / 1000}s",
+        value = buffer.bufferForPlaybackMs / 250,
+        valueText = if (buffer.bufferForPlaybackMs < 1000) "${buffer.bufferForPlaybackMs}ms"
+        else "${buffer.bufferForPlaybackMs / 1000}s",
         minValue = 1,
-        maxValue = 60,
+        maxValue = 240,
         step = 1,
-        onValueChange = { seconds -> onUpdate { setBufferForPlaybackMs(seconds * 1000) } }
+        onValueChange = { steps -> onUpdate { setBufferForPlaybackMs(steps * 250) } }
     )
 
     SliderSettingsItem(
