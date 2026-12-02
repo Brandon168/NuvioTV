@@ -104,6 +104,8 @@ internal const val ADAPTIVE_INITIAL_BITRATE_ESTIMATE_BPS = 25_000_000L
 // step that actually costs the time instead of the one that looks expensive.
 private fun PlayerRuntimeController.startupTrace(step: String) {
     val press = launchStartedAtElapsedMs ?: return
+    // The extractor and the preloaded data source mark on the same press clock.
+    StartupTraceMarks.pressElapsedMs = press
     val sincePress = SystemClock.elapsedRealtime() - press
     val sinceInit = playerInitializationStartedAtMs.takeIf { it > 0L }
         ?.let { System.currentTimeMillis() - it } ?: -1L

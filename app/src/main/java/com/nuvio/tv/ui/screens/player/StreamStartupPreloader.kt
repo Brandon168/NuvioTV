@@ -74,6 +74,12 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
         return ranges.firstOrNull { it.contains(position) }
     }
 
+    /** The held range containing [position] once the preload is ready, without waiting or releasing. */
+    fun heldAt(position: Long): Range? {
+        if (released) return null
+        return ranges.firstOrNull { it.contains(position) }
+    }
+
     @Synchronized
     fun setLive(source: DataSource, position: Long) {
         if (released) {
@@ -122,6 +128,9 @@ internal object StreamStartupPreloader {
     // The head only has to reach the first cluster; everything after it arrives on the open connection.
     private const val NEXT_UP_HEAD_BYTES = 2 * 1024 * 1024
     private const val RESUME_HEAD_BYTES = 512 * 1024
+    // After the Cues the extractor seeks back to the first cluster, right past the Tracks, and reads
+    // block data there before the player's own seek; holding that too keeps prepare off the network.
+    private const val RESUME_HEAD_TAIL_BYTES = 1024 * 1024
     private const val RESUME_CLUSTER_BYTES = 2 * 1024 * 1024
     private const val CUES_FIRST_READ_BYTES = 256 * 1024
     private const val CUES_MAX_BYTES = 4 * 1024 * 1024
@@ -247,7 +256,12 @@ internal object StreamStartupPreloader {
                 }
                 live = null
             } else {
-                head = readBounded(preload, factory, uri, 0L, RESUME_HEAD_BYTES, rememberTotal = true)
+                head = readBounded(
+                    preload, factory, uri, 0L,
+                    if (StartupExperimentToggles.prep) RESUME_HEAD_BYTES + RESUME_HEAD_TAIL_BYTES
+                    else RESUME_HEAD_BYTES,
+                    rememberTotal = true
+                )
             }
             ranges += head
             val layout = MatroskaStartLayout.parse(head.bytes, head.length)
@@ -536,6 +550,8 @@ internal class PreloadedStartDataSource(
     private var continuation: DataSource? = null
     private var continuationIsUpstream = false
     private var direct = false
+    /** Read once per open (a getprop lookup per read would be far more expensive). */
+    private var serveHeld = false
 
     class Factory(
         private val upstream: DataSource.Factory,
@@ -551,15 +567,30 @@ internal class PreloadedStartDataSource(
         } else {
             null
         }
+        serveHeld = StartupExperimentToggles.prep
         if (hit == null) {
             direct = true
-            return upstream.open(dataSpec)
+            StartupTraceMarks.mark(
+                "src_net_open",
+                "pos=${dataSpec.position} len=${dataSpec.length}"
+            )
+            val openedAt = SystemClock.elapsedRealtime()
+            val opened = upstream.open(dataSpec)
+            StartupTraceMarks.mark(
+                "src_net_opened",
+                "pos=${dataSpec.position} ms=${SystemClock.elapsedRealtime() - openedAt}"
+            )
+            return opened
         }
         direct = false
         range = hit
         spec = dataSpec
         position = dataSpec.position
         bytesRemaining = dataSpec.length
+        StartupTraceMarks.mark(
+            "src_hit",
+            "pos=${dataSpec.position} held=${hit.start}+${hit.length} len=${dataSpec.length}"
+        )
         return when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
             preload.totalLength != C.LENGTH_UNSET.toLong() -> preload.totalLength - dataSpec.position
@@ -572,8 +603,12 @@ internal class PreloadedStartDataSource(
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
         val wanted = if (bytesRemaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), bytesRemaining).toInt()
-        val held = range
-        val read = if (held != null && position < held.end) {
+        // The extractor reads across the preloaded head into the next range and seeks between them
+        // (head, Cues, resume cluster), so serve whichever range holds this position before opening
+        // the stream again.
+        val held = if (serveHeld) preload.heldAt(position) else range?.takeIf { position < it.end }
+        held?.let { range = it }
+        val read = if (held != null) {
             val count = minOf(wanted.toLong(), held.end - position).toInt()
             System.arraycopy(held.bytes, (position - held.start).toInt(), buffer, offset, count)
             count
@@ -604,6 +639,7 @@ internal class PreloadedStartDataSource(
         preload.takeLive(position)?.let { source ->
             continuation = source
             continuationIsUpstream = false
+            StartupTraceMarks.mark("src_live", "pos=$position")
             return source
         }
         return openUpstreamAt(position)
@@ -612,7 +648,10 @@ internal class PreloadedStartDataSource(
     private fun openUpstreamAt(at: Long): DataSource {
         val base = checkNotNull(spec)
         val length = if (bytesRemaining == C.LENGTH_UNSET.toLong()) C.LENGTH_UNSET.toLong() else bytesRemaining
+        StartupTraceMarks.mark("src_net_cont", "pos=$at")
+        val openedAt = SystemClock.elapsedRealtime()
         upstream.open(base.buildUpon().setPosition(at).setLength(length).build())
+        StartupTraceMarks.mark("src_net_cont_opened", "pos=$at ms=${SystemClock.elapsedRealtime() - openedAt}")
         continuation = upstream
         continuationIsUpstream = true
         return upstream

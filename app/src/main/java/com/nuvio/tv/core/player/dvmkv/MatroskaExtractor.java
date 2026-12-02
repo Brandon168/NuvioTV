@@ -59,6 +59,7 @@ import androidx.media3.extractor.TrueHdSampleRechunker;
 import androidx.media3.extractor.text.SubtitleParser;
 import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput;
 import com.google.common.collect.ImmutableList;
+import com.nuvio.tv.ui.screens.player.StartupTraceMarks;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -1043,6 +1044,7 @@ public class MatroskaExtractor implements Extractor {
       case ID_CUES:
         if (!sentSeekMap) {
           inCuesElement = true;
+          StartupTraceMarks.mark("mkv_cues_in", "size=" + contentSize);
         }
         break;
       case ID_CUE_POINT:
@@ -1077,6 +1079,8 @@ public class MatroskaExtractor implements Extractor {
           if (seekForCuesEnabled && cuesContentPosition != C.INDEX_UNSET) {
             // We know where the Cues element is located. Seek to request it.
             seekForCues = true;
+            StartupTraceMarks.mark(
+                "mkv_cues_need", "cuesAt=" + cuesContentPosition + " from=" + contentPosition);
           } else if (shouldFollowNestedSeekHead(
               seekForCuesEnabled,
               cuesContentPosition,
@@ -1183,6 +1187,11 @@ public class MatroskaExtractor implements Extractor {
           }
           sentSeekMap = true;
           inCuesElement = false;
+          int cuePoints = 0;
+          for (int i = 0; i < perTrackCues.size(); i++) {
+            cuePoints += perTrackCues.valueAt(i).size();
+          }
+          StartupTraceMarks.mark("mkv_cues_done", "cuePoints=" + cuePoints);
           for (int i = 0; i < tracks.size(); i++) {
             Track track = tracks.valueAt(i);
             track.maybeAddThumbnailMetadata(
@@ -1190,6 +1199,7 @@ public class MatroskaExtractor implements Extractor {
             track.assertOutputInitialized();
             track.output.format(checkNotNull(track.format));
           }
+          StartupTraceMarks.mark("mkv_formats_sent", "tracks=" + tracks.size());
           maybeEndTracks();
         }
         break;
@@ -1312,6 +1322,7 @@ public class MatroskaExtractor implements Extractor {
    * after the early DTS analysis had a chance to refine DTS mime types.
    */
   private void finishTracksElement() {
+    StartupTraceMarks.mark("mkv_tracks_done", "tracks=" + tracks.size());
     // Determine the track to use for default seeking.
     int defaultVideoTrackNumber = C.INDEX_UNSET;
     int firstVideoTrackNumber = C.INDEX_UNSET;
@@ -2717,6 +2728,7 @@ public class MatroskaExtractor implements Extractor {
       }
       seekPosition.position = cuesContentPosition;
       seekForCues = false;
+      StartupTraceMarks.mark("mkv_cues_seek", "to=" + cuesContentPosition);
       return true;
     }
     // After parsing Cues, seek back to original position if available. We will not do this unless
@@ -2724,6 +2736,7 @@ public class MatroskaExtractor implements Extractor {
     if (sentSeekMap && seekPositionAfterBuildingCues != C.INDEX_UNSET) {
       seekPosition.position = seekPositionAfterBuildingCues;
       seekPositionAfterBuildingCues = C.INDEX_UNSET;
+      StartupTraceMarks.mark("mkv_cues_back", "to=" + seekPosition.position);
       return true;
     }
     return false;
