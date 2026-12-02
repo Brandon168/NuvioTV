@@ -24,6 +24,8 @@ import java.util.concurrent.TimeUnit
 
 private const val PRELOAD_TAG = "StreamPreload"
 private const val STARTUP_TRACE_TAG = "StartupTrace"
+// A prepare read this slow is worth a mark even when it was served: it says where the start's time went.
+private const val SLOW_PREP_READ_MS = 300L
 
 /**
  * What a preload holds for one stream: the bytes ExoPlayer reads before its first frame (the
@@ -549,9 +551,19 @@ internal class PreloadedStartDataSource(
     private var bytesRemaining = C.LENGTH_UNSET.toLong()
     private var continuation: DataSource? = null
     private var continuationIsUpstream = false
+    /** Where [continuation] stands; a read anywhere else must reopen it, never reuse it. */
+    private var continuationPosition = -1L
     private var direct = false
     /** Read once per open (a getprop lookup per read would be far more expensive). */
     private var serveHeld = false
+    /** Bytes served from the preloaded memory in this open, for the close mark. */
+    private var servedFromMemory = 0L
+    /**
+     * Set by the first read the preloaded ranges cannot serve: the rest of this open reads the
+     * upstream instead of feeling for a range again. The preload is an optimisation and must never
+     * leave prepare worse than a plain network read — the family.15 runs stalled this way.
+     */
+    private var fellBack = false
 
     class Factory(
         private val upstream: DataSource.Factory,
@@ -562,17 +574,27 @@ internal class PreloadedStartDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val hit = if (dataSpec.uri.toString() == preload.url) {
-            preload.rangeFor(dataSpec.position, StreamStartupPreloader.PLAYER_WAIT_MS)
-        } else {
-            null
-        }
         serveHeld = StartupExperimentToggles.prep
+        val askedAt = SystemClock.elapsedRealtime()
+        // Once a read has fallen back, the rest of this open is upstream-only: no wait, no ranges.
+        val hit = if (fellBack || dataSpec.uri.toString() != preload.url) {
+            null
+        } else {
+            preload.rangeFor(dataSpec.position, StreamStartupPreloader.PLAYER_WAIT_MS)
+        }
+        val waitedMs = SystemClock.elapsedRealtime() - askedAt
+        if (waitedMs >= 40L) {
+            StartupTraceMarks.mark(
+                "src_open_wait",
+                "pos=${dataSpec.position} ms=$waitedMs held=${hit != null}"
+            )
+        }
         if (hit == null) {
+            closeContinuation()
             direct = true
             StartupTraceMarks.mark(
                 "src_net_open",
-                "pos=${dataSpec.position} len=${dataSpec.length}"
+                "pos=${dataSpec.position} len=${dataSpec.length} fallback=$fellBack served=${servedFromMemory}B"
             )
             val openedAt = SystemClock.elapsedRealtime()
             val opened = upstream.open(dataSpec)
@@ -605,15 +627,30 @@ internal class PreloadedStartDataSource(
         val wanted = if (bytesRemaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), bytesRemaining).toInt()
         // The extractor reads across the preloaded head into the next range and seeks between them
         // (head, Cues, resume cluster), so serve whichever range holds this position before opening
-        // the stream again.
-        val held = if (serveHeld) preload.heldAt(position) else range?.takeIf { position < it.end }
+        // the stream again — but only until the first read no range can serve (see [fallBack]).
+        val held = when {
+            fellBack -> null
+            serveHeld -> preload.heldAt(position)
+            else -> range?.takeIf { position < it.end }
+        }
         held?.let { range = it }
+        val servedFrom = position
+        val readStartedAt = SystemClock.elapsedRealtime()
         val read = if (held != null) {
             val count = minOf(wanted.toLong(), held.end - position).toInt()
             System.arraycopy(held.bytes, (position - held.start).toInt(), buffer, offset, count)
+            servedFromMemory += count
             count
         } else {
             readContinuation(buffer, offset, wanted)
+        }
+        val readMs = SystemClock.elapsedRealtime() - readStartedAt
+        if (readMs >= SLOW_PREP_READ_MS) {
+            StartupTraceMarks.mark(
+                "prep_slow",
+                "pos=$servedFrom len=$read ms=$readMs from=${if (held != null) "held" else "upstream"} " +
+                    "fallback=$fellBack"
+            )
         }
         if (read == C.RESULT_END_OF_INPUT) return read
         position += read
@@ -621,17 +658,39 @@ internal class PreloadedStartDataSource(
         return read
     }
 
+    /**
+     * The rest of this open reads the upstream, from [at] on: the preloaded ranges could not serve a
+     * read, and feeling for a range again would only repeat the same miss a little later. Marked once,
+     * so a slow start says on which byte the preload stopped helping (and how much it did serve).
+     */
+    private fun fallBack(at: Long) {
+        if (fellBack) return
+        fellBack = true
+        StartupTraceMarks.mark(
+            "prep_miss",
+            "pos=$at served=${servedFromMemory}B " +
+                "range=${range?.let { "${it.start}+${it.length}" } ?: "none"} " +
+                "held=${preload.ranges.joinToString(",") { "${it.start}+${it.length}" }}"
+        )
+    }
+
     private fun readContinuation(buffer: ByteArray, offset: Int, length: Int): Int {
+        fallBack(position)
+        // An extractor seek can land back in a held range and leave it again; a connection opened for
+        // another position answers with the wrong bytes, so reopen at this one.
+        if (continuation != null && continuationPosition != position) closeContinuation()
         val source = continuation ?: openContinuation()
         return try {
-            source.read(buffer, offset, length)
+            val read = source.read(buffer, offset, length)
+            if (read > 0) continuationPosition = position + read
+            read
         } catch (e: IOException) {
             if (continuationIsUpstream) throw e
             // The idle preload connection was dropped by the server; reopen where it stood.
             Log.w(PRELOAD_TAG, "preloaded connection failed at $position (${e.message}); reopening")
-            closeQuietly(source)
-            continuation = null
-            openUpstreamAt(position).read(buffer, offset, length)
+            closeContinuation()
+            val reopened = openUpstreamAt(position)
+            reopened.read(buffer, offset, length).also { if (it > 0) continuationPosition = position + it }
         }
     }
 
@@ -639,6 +698,7 @@ internal class PreloadedStartDataSource(
         preload.takeLive(position)?.let { source ->
             continuation = source
             continuationIsUpstream = false
+            continuationPosition = position
             StartupTraceMarks.mark("src_live", "pos=$position")
             return source
         }
@@ -654,7 +714,17 @@ internal class PreloadedStartDataSource(
         StartupTraceMarks.mark("src_net_cont_opened", "pos=$at ms=${SystemClock.elapsedRealtime() - openedAt}")
         continuation = upstream
         continuationIsUpstream = true
+        continuationPosition = at
         return upstream
+    }
+
+    /** Drops the open connection (the preload's live one or the upstream) and forgets where it stood. */
+    private fun closeContinuation() {
+        val source = continuation ?: return
+        continuation = null
+        continuationIsUpstream = false
+        continuationPosition = -1L
+        closeQuietly(source)
     }
 
     override fun addTransferListener(transferListener: TransferListener) =
@@ -673,10 +743,19 @@ internal class PreloadedStartDataSource(
     }
 
     override fun close() {
+        if (!direct && (servedFromMemory > 0L || fellBack)) {
+            StartupTraceMarks.mark(
+                "src_close",
+                "served=${servedFromMemory}B fallback=$fellBack pos=$position"
+            )
+        }
         val source = continuation
         continuation = null
+        continuationPosition = -1L
         range = null
         spec = null
+        servedFromMemory = 0L
+        fellBack = false
         try {
             if (direct) {
                 upstream.close()

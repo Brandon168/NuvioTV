@@ -6,6 +6,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecList
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 
 /**
@@ -183,37 +185,92 @@ object DolbyVisionBaseLayerPolicy {
             )
         }
 
-        @Suppress("DEPRECATION")
-        val hdrTypes: IntArray? = runCatching {
-            val dm = context.getSystemService(DisplayManager::class.java)
-            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
-            display?.hdrCapabilities?.supportedHdrTypes
+        val startedAt = SystemClock.elapsedRealtime()
+        val display = runCatching {
+            context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
         }.getOrNull()
+        val hdrTypes = displayHdrTypes(display)
+        val decoderProfiles = decoderProfiles()
+        val cached = (if (hdrTypes.cached) 1 else 0) + (if (decoderProfiles.cached) 1 else 0)
 
-        val hdrCapsKnown = hdrTypes != null
-        val displayDv = hdrTypes?.contains(Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) == true
-        val displayHdr10 = hdrTypes?.contains(Display.HdrCapabilities.HDR_TYPE_HDR10) == true
+        val hdrCapsKnown = hdrTypes.value != null
+        val displayDv = hdrTypes.value?.contains(Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) == true
+        val displayHdr10 = hdrTypes.value?.contains(Display.HdrCapabilities.HDR_TYPE_HDR10) == true
         val displayHdr10Plus =
-            hdrTypes?.contains(Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) == true
-        val displayHlg = hdrTypes?.contains(Display.HdrCapabilities.HDR_TYPE_HLG) == true
+            hdrTypes.value?.contains(Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) == true
+        val displayHlg = hdrTypes.value?.contains(Display.HdrCapabilities.HDR_TYPE_HLG) == true
 
-        val decoderProfiles = queryDvDecoderProfileSupport()
-
-        return resolveFromCapabilities(
+        val result = resolveFromCapabilities(
             hdrCapsKnown = hdrCapsKnown,
             displayDv = displayDv,
             displayHdr10 = displayHdr10,
             displayHdr10Plus = displayHdr10Plus,
             displayHlg = displayHlg,
-            codecSupportsDvheDtb = decoderProfiles.dvheDtb,
-            codecSupportsDvheStn = decoderProfiles.dvheStn,
-            codecSupportsDvheSt = decoderProfiles.dvheSt,
+            codecSupportsDvheDtb = decoderProfiles.value.dvheDtb,
+            codecSupportsDvheStn = decoderProfiles.value.dvheStn,
+            codecSupportsDvheSt = decoderProfiles.value.dvheSt,
             isAmazonFireTv = isAmazonFireTv,
             isSamsung = isSamsung,
             isXiaomi = isXiaomi,
             bridgeReady = bridgeReady,
             apiLevel = apiLevel
         )
+        Log.i(
+            STARTUP_TRACE_TAG,
+            "dv_resolve decision=${result.decision} mode=${display?.mode?.modeId ?: -1} " +
+                "displayDv=${result.displayDv} displayHdr10Plus=${result.displayHdr10Plus} " +
+                "dvheDtb=${result.codecSupportsDvheDtb} dvheSt=${result.codecSupportsDvheSt} " +
+                "cached=$cached/2 ms=${SystemClock.elapsedRealtime() - startedAt}"
+        )
+        return result
+    }
+
+    private class Cached<T>(val value: T, val cached: Boolean)
+
+    /**
+     * The HDR types the display reports, cached per display mode.
+     *
+     * Some TVs report Dolby Vision only at some display modes (the living-room Hisense: none at its
+     * home-screen 2160p60, DV at 23.976p), so the mode is the key: a decision taken in a mode is the
+     * answer for that mode, not for the next one. The query itself is a binder round trip the start
+     * pays on the main thread at the press, so a play that changes mode and changes back costs it twice.
+     */
+    private fun displayHdrTypes(display: Display?): Cached<IntArray?> {
+        val mode = display?.mode
+        val key = if (mode != null) "${display.displayId}:${mode.modeId}:${(mode.refreshRate * 1000).toInt()}" else null
+        if (key != null) {
+            synchronized(hdrTypesCache) {
+                hdrTypesCache[key]?.let { return Cached(if (it.isEmpty()) null else it, cached = true) }
+            }
+        }
+        val types = runCatching { display?.hdrCapabilities?.supportedHdrTypes }.getOrNull()
+        if (key != null) {
+            synchronized(hdrTypesCache) {
+                // Only the last few modes are ever current (home mode, film rate, panel rate).
+                if (hdrTypesCache.size > HDR_TYPES_CACHE_MAX) hdrTypesCache.clear()
+                hdrTypesCache[key] = types ?: IntArray(0)
+            }
+        }
+        return Cached(types, cached = false)
+    }
+
+    /**
+     * Which DV profiles the platform's decoders advertise, cached for the process: it is a full
+     * MediaCodecList scan (~1 s on the living-room TV's Amlogic box) and the answer cannot change
+     * while the app runs.
+     */
+    private fun decoderProfiles(): Cached<DvDecoderProfileSupport> {
+        decoderProfilesCache?.let { return Cached(it, cached = true) }
+        return synchronized(this) {
+            val stored = decoderProfilesCache
+            if (stored != null) {
+                Cached(stored, cached = true)
+            } else {
+                val scanned = queryDvDecoderProfileSupport()
+                decoderProfilesCache = scanned
+                Cached(scanned, cached = false)
+            }
+        }
     }
 
     private data class DvDecoderProfileSupport(
@@ -221,6 +278,16 @@ object DolbyVisionBaseLayerPolicy {
         val dvheStn: Boolean,   // P5
         val dvheSt: Boolean     // P8
     )
+
+    private const val STARTUP_TRACE_TAG = "StartupTrace"
+    private const val HDR_TYPES_CACHE_MAX = 8
+
+    /** Per display mode (see [displayHdrTypes]); an empty array caches "the display reports none". */
+    private val hdrTypesCache = HashMap<String, IntArray>()
+
+    /** The device's decoder profiles, once per process (see [decoderProfiles]). */
+    @Volatile
+    private var decoderProfilesCache: DvDecoderProfileSupport? = null
 
     /**
      * Enumerates the platform's decoders and reports which DV profiles they advertise.
