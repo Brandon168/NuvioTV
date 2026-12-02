@@ -248,7 +248,9 @@ internal object WarmPlayerPool {
         mainHandler.removeCallbacks(idleRelease)
         val warm = current
         current = null
-        if (warm == null) return Take(null, blockedReason ?: "none")
+        // "pool_empty" (nothing was ever warmed for this stream) must not read as "no reason": it is
+        // the one miss that says the warm path was never reached, not that it was refused.
+        if (warm == null) return Take(null, blockedReason ?: "pool_empty")
         val request = PlayerMediaSourceFactory.normalizePlaybackRequest(url, headers)
         val reason = blockedReason ?: WarmPlayerPolicy.missReason(
             warmKey = warm.key,

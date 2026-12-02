@@ -252,9 +252,24 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
         filename: String?,
         settings: PlayerSettings
     ) {
-        val preload = StreamStartupPreloader.preloadFor(request.videoId) ?: return
+        val preload = StreamStartupPreloader.preloadFor(request.videoId)
+        if (preload == null) {
+            WarmPlayerPool.skip("no_preload")
+            return
+        }
+        val waitedAt = android.os.SystemClock.elapsedRealtime()
         val settled = withContext(Dispatchers.IO) { preload.awaitSettled(WARM_AFTER_PRELOAD_WAIT_MS) }
-        if (!settled || lastFocusedVideoId != request.videoId) return
+        if (!settled) {
+            // Says whether the preload's probe never settled or the preload was released under us.
+            WarmPlayerPool.skip(
+                "preload_not_settled after ${android.os.SystemClock.elapsedRealtime() - waitedAt}ms"
+            )
+            return
+        }
+        if (lastFocusedVideoId != request.videoId) {
+            WarmPlayerPool.skip("focus_moved_before_warm")
+            return
+        }
         if (trailerPlayerPool.isTrailerPlaying.value) {
             WarmPlayerPool.skip("trailer")
             return
