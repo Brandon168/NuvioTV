@@ -11,6 +11,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import retrofit2.Response
 
@@ -33,6 +34,9 @@ class TraktAuthServiceTest {
             traktAuthDataStore = traktAuthDataStore,
             authSessionNoticeDataStore = authSessionNoticeDataStore
         )
+        // refreshTokenIfNeeded() returns before the refresh call without a Trakt client id/secret
+        // (local.properties), so builds without them (the family fork's CI) can't exercise this path.
+        assumeTrue("Trakt client id/secret not configured", service.hasRequiredCredentials())
 
         assertFalse(service.refreshTokenIfNeeded(force = true))
         assertFalse(service.refreshTokenIfNeeded(force = true))
