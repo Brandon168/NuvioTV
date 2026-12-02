@@ -153,6 +153,10 @@ private fun PlaybackNavHost(
         return from.startsWith("player/") && to.startsWith("stream/")
     }
 
+    // Player entry and exit are never animated (family): the player shows its own loading overlay
+    // immediately, so a cross-fade only delays the first frame on a slow TV box.
+    fun isToPlayer(to: String): Boolean = to.startsWith("player/")
+
     fun openPartyMedia(media: PartyMedia) {
         if (navController.currentDestination?.route?.startsWith("player/") == true) navController.popBackStack()
         navController.navigate(
@@ -182,7 +186,7 @@ private fun PlaybackNavHost(
             val isAutoPlayNav = targetState.arguments
                 ?.getString("autoPlayNav")
                 ?.toBooleanStrictOrNull() == true
-            if ((isStreamToPlayer(from, to) && isAutoPlayNav) || isHomeToStream(from, to)) {
+            if ((isStreamToPlayer(from, to) && isAutoPlayNav) || isHomeToStream(from, to) || isToPlayer(to)) {
                 EnterTransition.None
             } else {
                 fadeIn(animationSpec = tween(NuvioMotion.tokens.durations.medium))
@@ -194,7 +198,7 @@ private fun PlaybackNavHost(
             val isAutoPlayNav = targetState.arguments
                 ?.getString("autoPlayNav")
                 ?.toBooleanStrictOrNull() == true
-            if ((isStreamToPlayer(from, to) && isAutoPlayNav) || isHomeToStream(from, to)) {
+            if ((isStreamToPlayer(from, to) && isAutoPlayNav) || isHomeToStream(from, to) || isToPlayer(to)) {
                 ExitTransition.None
             } else if (isLeavingFramedHeroTrailer() || coversPreviousScreen(to)) {
                 fadeOut(animationSpec = tween(NuvioMotion.tokens.durations.medium), targetAlpha = 1f)
