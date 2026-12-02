@@ -257,6 +257,10 @@ internal object WarmPlayerPool {
             recipeDifferences = warm.recipe.differences(recipe)
         )
         if (reason != null) {
+            if (reason.startsWith("recipe:")) {
+                // warm -> player value of each differing input, e.g. a DV decision taken twice.
+                Log.w(TAG, "warm recipe mismatch: ${warm.recipe.differenceDetails(recipe)}")
+            }
             warm.release(reason)
             return Take(null, reason)
         }
@@ -400,17 +404,15 @@ internal object WarmPlayerPool {
         val route = AudioOutputRouteDetector.detect(context)
         val tunnelingActive = settings.effectiveTunnelingEnabled &&
             !AudioOutputRouteDetector.isUsbMediaOutput(context, route)
-        val autoResult = if (settings.dv7HandlingMode == Dv7HandlingMode.AUTO) {
-            DolbyVisionBaseLayerPolicy.resolve(context = context, bridgeReady = DoviBridge.isLibraryLoaded)
-        } else {
-            null
-        }
-        var effectiveDv7Mode = when (autoResult?.decision) {
-            null -> settings.dv7HandlingMode
-            DolbyVisionBaseLayerPolicy.Decision.NATIVE_DV7 -> Dv7HandlingMode.OFF
-            DolbyVisionBaseLayerPolicy.Decision.CONVERT_TO_DV81 -> Dv7HandlingMode.DV81_LIBDOVI
-            else -> Dv7HandlingMode.HDR10_BASE_LAYER
-        }
+        // The same decision the player screen reads at the press (taken at focus, before the
+        // early display switch), so the two recipes cannot drift on a display-mode change.
+        val dvDecision = DvDecisionSnapshot.forPlay(
+            url = url,
+            requested = settings.dv7HandlingMode,
+            resolve = DvDecisionSnapshot.resolver(context)
+        )
+        val autoResult = dvDecision.auto
+        var effectiveDv7Mode = dvDecision.effectiveMode
         val libdoviModeOverride = settings.dv7LibdoviModeOverride
         val libdoviModeOverrideActive = libdoviModeOverride in 0..4 &&
             settings.dv7HandlingMode == Dv7HandlingMode.DV81_LIBDOVI &&
@@ -433,6 +435,7 @@ internal object WarmPlayerPool {
                 "displayDv=${autoResult?.displayDv} displayHdr10=${autoResult?.displayHdr10} " +
                 "dvheDtb=${autoResult?.codecSupportsDvheDtb} dvheSt=${autoResult?.codecSupportsDvheSt} " +
                 "bridgeReady=${autoResult?.bridgeReady} conversionActive=$conversionActive " +
+                "snapshotAgeMs=${SystemClock.elapsedRealtime() - dvDecision.takenAtMs} " +
                 "rawCaps=${runCatching {
                     context.getSystemService(android.hardware.display.DisplayManager::class.java)
                         ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)

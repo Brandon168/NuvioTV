@@ -1,6 +1,8 @@
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.core.player.DolbyVisionBaseLayerPolicy
 import com.nuvio.tv.core.player.DolbyVisionConversionConfig
+import com.nuvio.tv.data.local.Dv7HandlingMode
 import com.nuvio.tv.data.local.PlayerSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -65,5 +67,41 @@ class WarmPlayerPolicyTest {
         assertEquals("adaptive_stream", WarmPlayerPolicy.skipReason(true, false, true, true))
         assertEquals("not_http", WarmPlayerPolicy.skipReason(true, false, false, false))
         assertNull(WarmPlayerPolicy.skipReason(true, false, false, true))
+    }
+
+    private fun displayCaps(displayDv: Boolean) = DolbyVisionBaseLayerPolicy.resolveFromCapabilities(
+        hdrCapsKnown = true, displayDv = displayDv, displayHdr10 = true, displayHdr10Plus = false,
+        displayHlg = false, codecSupportsDvheDtb = false, codecSupportsDvheStn = false,
+        codecSupportsDvheSt = true, isAmazonFireTv = false, isSamsung = false, isXiaomi = false,
+        bridgeReady = true, apiLevel = 34
+    )
+
+    /** The DV parts of a recipe as both the pool and the player derive them from a decision. */
+    private fun dvRecipe(decision: DvDecision) = recipe().copy(
+        libdoviConversionActive = decision.effectiveMode == Dv7HandlingMode.DV81_LIBDOVI,
+        stripDvRpu = decision.effectiveMode == Dv7HandlingMode.HDR10_BASE_LAYER,
+        mapDv7ToHevc = decision.effectiveMode == Dv7HandlingMode.HDR10_BASE_LAYER,
+        convertToDv81Active = decision.auto?.decision == DolbyVisionBaseLayerPolicy.Decision.CONVERT_TO_DV81 &&
+            decision.effectiveMode != Dv7HandlingMode.HDR10_BASE_LAYER
+    )
+
+    @Test
+    fun `pool and player share the focus-time DV decision after the display switches mode`() {
+        DvDecisionSnapshot.clear()
+        val url = "https://h/a.mkv"
+        // At focus the TV is at its home-screen mode and reports no Dolby Vision.
+        DvDecisionSnapshot.take(url, Dv7HandlingMode.AUTO, nowMs = 0L) { displayCaps(displayDv = false) }
+        // EarlyAfrSwitch then moves it to 23.976p, where it reports DV: a fresh read would convert.
+        val afterSwitch = { displayCaps(displayDv = true) }
+        assertEquals(DolbyVisionBaseLayerPolicy.Decision.CONVERT_TO_DV81, afterSwitch().decision)
+
+        val pool = DvDecisionSnapshot.forPlay(url, Dv7HandlingMode.AUTO, nowMs = 30_000L, resolve = afterSwitch)
+        val player = DvDecisionSnapshot.forPlay(url, Dv7HandlingMode.AUTO, nowMs = 31_000L, resolve = afterSwitch)
+
+        assertEquals(pool, player)
+        assertEquals(DolbyVisionBaseLayerPolicy.Decision.STRIP_TO_HDR10, player.auto?.decision)
+        assertEquals(Dv7HandlingMode.HDR10_BASE_LAYER, player.effectiveMode)
+        assertEquals(emptyList<String>(), dvRecipe(pool).differences(dvRecipe(player)))
+        DvDecisionSnapshot.clear()
     }
 }

@@ -31,6 +31,7 @@ import com.nuvio.tv.domain.model.enabledAddons
 import com.nuvio.tv.domain.repository.AddonRepository
 import com.nuvio.tv.domain.repository.StreamRepository
 import com.nuvio.tv.ui.screens.home.ContinueWatchingItem
+import com.nuvio.tv.ui.screens.player.DvDecisionSnapshot
 import com.nuvio.tv.ui.screens.player.EarlyAfrSwitch
 import com.nuvio.tv.ui.screens.player.StreamStartupPreloader
 import com.nuvio.tv.ui.screens.player.WarmPlayerPool
@@ -156,7 +157,10 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
     override fun onPlayPressed(target: PlaybackPrefetchTarget, activity: Activity?) {
         val settings = lastSettings ?: return
         if (activity == null || settings.frameRateMatchingMode == FrameRateMatchingMode.OFF) return
-        val detection = StreamStartupPreloader.preloadFor(target.videoId)?.frameRate ?: return
+        val preload = StreamStartupPreloader.preloadFor(target.videoId) ?: return
+        val detection = preload.frameRate ?: return
+        // The DV decision must be read before the switch: some TVs report DV only at some modes.
+        DvDecisionSnapshot.forPlay(preload.url, settings.dv7HandlingMode, resolve = DvDecisionSnapshot.resolver(context))
         EarlyAfrSwitch.onPress(activity, detection, settings.resolutionMatchingEnabled)
     }
 
@@ -226,6 +230,8 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
         val headers = pick.behaviorHints?.proxyHeaders?.request
         // The player keys its frame-rate cache by the same fallback name, so the probe here is a hit there.
         val filename = pick.behaviorHints?.filename ?: streamFilenameFromUrl(url)
+        // The play's DV decision, read now at the home screen's display mode (see DvDecisionSnapshot).
+        DvDecisionSnapshot.take(url, settings.dv7HandlingMode, resolve = DvDecisionSnapshot.resolver(context))
         StreamStartupPreloader.preload(
             context = context,
             owner = request.videoId,

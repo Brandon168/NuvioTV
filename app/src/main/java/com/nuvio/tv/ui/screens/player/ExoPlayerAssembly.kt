@@ -70,22 +70,31 @@ internal data class ExoPlayerRecipe(
     val audioOutputChannels: AudioOutputChannels
         get() = if (bluetoothOutput) AudioOutputChannels.CHANNELS_2_0 else settings.audioOutputChannels
 
-    /** Names of the inputs that differ from [other], for the warm-start miss log. */
-    fun differences(other: ExoPlayerRecipe): List<String> = buildList {
-        if (settings != other.settings) add("settings")
-        if (isHls != other.isHls) add("hls")
-        if (parallelOverheadMb != other.parallelOverheadMb) add("parallel")
-        if (libdoviConversionActive != other.libdoviConversionActive) add("libdovi")
-        if (tunnelingActive != other.tunnelingActive) add("tunneling")
-        if (dvConfig != other.dvConfig) add("dv_config")
-        if (stripDvRpu != other.stripDvRpu) add("strip_dv_rpu")
-        if (autoSync != other.autoSync) add("autosync")
-        if (convertToDv81Active != other.convertToDv81Active) add("dv81")
-        if (mapDv7ToHevc != other.mapDv7ToHevc) add("dv7_to_hevc")
-        if (bluetoothOutput != other.bluetoothOutput) add("bluetooth")
-        if (pcmFallback != other.pcmFallback) add("pcm_fallback")
-        if (useLibass != other.useLibass) add("libass")
-    }
+    /** Names of the inputs that differ from [other], for the warm-start miss reason. */
+    fun differences(other: ExoPlayerRecipe): List<String> = differingValues(other).map { it.first }
+
+    /** Each differing input with this recipe's value and [other]'s, for the warm-start miss log. */
+    fun differenceDetails(other: ExoPlayerRecipe): String =
+        differingValues(other).joinToString(" ") { (name, mine, theirs) ->
+            // PlayerSettings is too long for one log line; its name says enough.
+            if (name == "settings") name else "$name=$mine->$theirs"
+        }
+
+    private fun differingValues(other: ExoPlayerRecipe): List<Triple<String, Any?, Any?>> = listOf(
+        Triple("settings", settings, other.settings),
+        Triple("hls", isHls, other.isHls),
+        Triple("parallel", parallelOverheadMb, other.parallelOverheadMb),
+        Triple("libdovi", libdoviConversionActive, other.libdoviConversionActive),
+        Triple("tunneling", tunnelingActive, other.tunnelingActive),
+        Triple("dv_config", dvConfig, other.dvConfig),
+        Triple("strip_dv_rpu", stripDvRpu, other.stripDvRpu),
+        Triple("autosync", autoSync, other.autoSync),
+        Triple("dv81", convertToDv81Active, other.convertToDv81Active),
+        Triple("dv7_to_hevc", mapDv7ToHevc, other.mapDv7ToHevc),
+        Triple("bluetooth", bluetoothOutput, other.bluetoothOutput),
+        Triple("pcm_fallback", pcmFallback, other.pcmFallback),
+        Triple("libass", useLibass, other.useLibass)
+    ).filter { it.second != it.third }
 }
 
 /**

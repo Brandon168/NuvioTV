@@ -351,38 +351,31 @@ internal fun PlayerRuntimeController.initializePlayer(
 
             // Resolve effective DV7 mode — AUTO consults the display-capability policy.
             // The persisted enum stays as-is; only the runtime behavior is derived per playback.
-            var effectiveDv7Mode: Dv7HandlingMode
-            val dv7AutoResult: DolbyVisionBaseLayerPolicy.Result?
-            when (playerSettings.dv7HandlingMode) {
-                Dv7HandlingMode.AUTO -> {
-                    val result = DolbyVisionBaseLayerPolicy.resolve(
-                        context = context,
-                        bridgeReady = DoviBridge.isLibraryLoaded
-                    )
-                    dv7AutoResult = result
-                    effectiveDv7Mode = when (result.decision) {
-                        DolbyVisionBaseLayerPolicy.Decision.NATIVE_DV7 -> Dv7HandlingMode.OFF
-                        DolbyVisionBaseLayerPolicy.Decision.CONVERT_TO_DV81 -> Dv7HandlingMode.DV81_LIBDOVI
-                        else -> Dv7HandlingMode.HDR10_BASE_LAYER
-                    }
-                    Log.i(
-                        PlayerRuntimeController.TAG,
-                        "DV7_AUTO: decision=${result.decision} " +
-                                "effectiveMode=$effectiveDv7Mode " +
-                                "hdrCapsKnown=${result.hdrCapsKnown} " +
-                                "displayDv=${result.displayDv} " +
-                                "displayHdr10=${result.displayHdr10} " +
-                                "displayHdr10Plus=${result.displayHdr10Plus} " +
-                                "codecDvheDtb=${result.codecSupportsDvheDtb} " +
-                                "bridgeReady=${result.bridgeReady} " +
-                                "api=${result.apiLevel} " +
-                                "host=${url.safeHost()}"
-                    )
-                }
-                else -> {
-                    dv7AutoResult = null
-                    effectiveDv7Mode = playerSettings.dv7HandlingMode
-                }
+            // One decision per play, taken at focus before EarlyAfrSwitch moved the display (some
+            // TVs report DV only at some modes) and shared with WarmPlayerPool's recipe.
+            val dvDecision = DvDecisionSnapshot.forPlay(
+                url = url,
+                requested = playerSettings.dv7HandlingMode,
+                resolve = DvDecisionSnapshot.resolver(context)
+            )
+            var effectiveDv7Mode: Dv7HandlingMode = dvDecision.effectiveMode
+            val dv7AutoResult: DolbyVisionBaseLayerPolicy.Result? = dvDecision.auto
+            if (dv7AutoResult != null) {
+                val result = dv7AutoResult
+                Log.i(
+                    PlayerRuntimeController.TAG,
+                    "DV7_AUTO: decision=${result.decision} " +
+                            "effectiveMode=$effectiveDv7Mode " +
+                            "hdrCapsKnown=${result.hdrCapsKnown} " +
+                            "displayDv=${result.displayDv} " +
+                            "displayHdr10=${result.displayHdr10} " +
+                            "displayHdr10Plus=${result.displayHdr10Plus} " +
+                            "codecDvheDtb=${result.codecSupportsDvheDtb} " +
+                            "bridgeReady=${result.bridgeReady} " +
+                            "api=${result.apiLevel} " +
+                            "snapshotAgeMs=${android.os.SystemClock.elapsedRealtime() - dvDecision.takenAtMs} " +
+                            "host=${url.safeHost()}"
+                )
             }
 
             // Experimental: explicit libdovi conversion-mode override. Only applies
