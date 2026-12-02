@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 private const val PRELOAD_TAG = "StreamPreload"
+private const val STARTUP_TRACE_TAG = "StartupTrace"
 
 /**
  * What a preload holds for one stream: the bytes ExoPlayer reads before its first frame (the
@@ -41,6 +42,8 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
     private val settled = CountDownLatch(1)
     /** The frame rate probed from the preloaded head, for a display switch at the press. */
     @Volatile var frameRate: FrameRateUtils.FrameRateDetection? = null
+    /** Video keyframe times (ms, ascending) from the complete Cues, for a resume that starts on one. */
+    @Volatile var videoKeyframesMs: LongArray? = null
     @Volatile var ranges: List<Range> = emptyList()
     @Volatile var totalLength: Long = C.LENGTH_UNSET.toLong()
     @Volatile var resolvedUri: Uri? = null
@@ -254,14 +257,26 @@ internal object StreamStartupPreloader {
                 cues = runCatching { readCues(preload, factory, uri, cuesPosition) }
                     .onFailure { if (it is CancellationException) throw it }
                     .getOrNull()
-                cues?.let { ranges += it }
             }
+            var cueSource = cues ?: head.takeIf { layout?.cuesInHead == true }
+            if (layout != null && cueSource != null) {
+                // The extractor and the resume-cluster lookup below both read the rewritten Cues.
+                val filtered = videoOnlyCues(preload, layout, cueSource)
+                if (filtered !== cueSource) {
+                    val index = ranges.indexOf(cueSource)
+                    if (index >= 0) ranges[index] = filtered
+                    if (cues === cueSource) cues = filtered
+                    cueSource = filtered
+                }
+            }
+            cues?.let { ranges += it }
             if (resumePositionMs > 0L && layout != null) {
-                val cueSource = if (cues != null) cues else head.takeIf { layout.cuesInHead }
+                // The player starts where a keyframe resume puts it; fetch that cluster.
+                val startMs = resumeStartPosition(preload.videoKeyframesMs, resumePositionMs)
                 val clusterPosition = cueSource?.let { range ->
                     val offset = (layout.cuesPosition!! - range.start).toInt()
                     MatroskaStartLayout.clusterBefore(
-                        range.bytes, offset, range.length, layout.timestampScale, resumePositionMs
+                        range.bytes, offset, range.length, layout.timestampScale, startMs
                     )
                 }?.let { layout.segmentDataStart + it }
                 if (clusterPosition != null && ranges.none { it.contains(clusterPosition) }) {
@@ -313,6 +328,73 @@ internal object StreamStartupPreloader {
         preload.dropLive()
         delay(UNCLAIMED_MAX_MS)
         release(preload.owner)
+    }
+
+    /**
+     * The Cues in [range] cut down to the video track's cue points (a new range, same position and
+     * length) when `debug.nuvio.cues` allows and there is something to drop, else [range] itself.
+     * Either way the video keyframe times go on [preload] for a keyframe resume.
+     */
+    private fun videoOnlyCues(
+        preload: StreamStartupPreload,
+        layout: MatroskaStartLayout.Layout,
+        range: StreamStartupPreload.Range
+    ): StreamStartupPreload.Range {
+        val videoTracks = layout.videoTracks
+        if (videoTracks.isNullOrEmpty()) {
+            Log.i(STARTUP_TRACE_TAG, "cues_unfiltered reason=${if (videoTracks == null) "no_tracks" else "no_video_track"}")
+            return range
+        }
+        val filter = StartupExperimentToggles.cues
+        val startedAt = SystemClock.elapsedRealtime()
+        val offset = (layout.cuesPosition!! - range.start).toInt()
+        // Rewrite a copy: the original stays intact if anything goes wrong halfway.
+        val bytes = if (filter) range.bytes.copyOf(range.length) else range.bytes
+        val scan = try {
+            MatroskaStartLayout.videoCues(bytes, offset, range.length, layout.timestampScale, videoTracks, rewrite = filter)
+        } catch (e: Exception) {
+            Log.w(STARTUP_TRACE_TAG, "cues_unfiltered reason=error ${e.javaClass.simpleName} ${e.message}")
+            null
+        } ?: return range
+        if (scan.complete) preload.videoKeyframesMs = scan.keyframesMs.takeIf { it.isNotEmpty() }
+        val ms = SystemClock.elapsedRealtime() - startedAt
+        if (scan.rewritten) {
+            Log.i(
+                STARTUP_TRACE_TAG,
+                "cues_filtered points=${scan.pointsBefore}->${scan.pointsAfter} " +
+                    "bytes=${scan.bytesBefore}->${scan.bytesAfter} ms=$ms keyframes=${scan.keyframesMs.size}"
+            )
+            return StreamStartupPreload.Range(range.start, bytes, range.length)
+        }
+        val reason = when {
+            !filter -> "toggle_off"
+            !scan.complete -> "incomplete"
+            scan.keyframesMs.isEmpty() -> "no_video_cues"
+            else -> "nothing_to_drop"
+        }
+        Log.i(
+            STARTUP_TRACE_TAG,
+            "cues_unfiltered reason=$reason points=${scan.pointsBefore} bytes=${scan.bytesBefore} " +
+                "ms=$ms keyframes=${scan.keyframesMs.size}"
+        )
+        return range
+    }
+
+    /** This stream's video keyframe times from its preloaded Cues, if a preload holds them. */
+    fun videoKeyframes(url: String, headers: Map<String, String>?): LongArray? {
+        val request = PlayerMediaSourceFactory.normalizePlaybackRequest(url, headers)
+        return share(request.url, request.headers)?.videoKeyframesMs
+    }
+
+    /**
+     * Where a resume at [resumePositionMs] starts: on the video keyframe at or before it (what
+     * SeekParameters.PREVIOUS_SYNC picks) when `debug.nuvio.ksync` allows and [keyframesMs] knows
+     * one, else at the position itself. The initial position goes in before prepare, where seek
+     * parameters don't apply, so the keyframe comes from the preloaded Cues instead.
+     */
+    fun resumeStartPosition(keyframesMs: LongArray?, resumePositionMs: Long): Long {
+        if (resumePositionMs <= 0L || keyframesMs == null || !StartupExperimentToggles.ksync) return resumePositionMs
+        return MatroskaStartLayout.keyframeAtOrBefore(keyframesMs, resumePositionMs) ?: resumePositionMs
     }
 
     private fun probeFrameRateFromHead(
@@ -585,15 +667,26 @@ internal object MatroskaStartLayout {
     private const val ID_CUE_TIME = 0xB3L
     private const val ID_CUE_TRACK_POSITIONS = 0xB7L
     private const val ID_CUE_CLUSTER_POSITION = 0xF1L
+    private const val ID_CUE_TRACK = 0xF7L
+    private const val ID_TRACKS = 0x1654AE6BL
+    private const val ID_TRACK_ENTRY = 0xAEL
+    private const val ID_TRACK_NUMBER = 0xD7L
+    private const val ID_TRACK_TYPE = 0x83L
+    private const val ID_CRC32 = 0xBFL
+    private const val ID_VOID = 0xECL
+    private const val TRACK_TYPE_VIDEO = 1L
 
     class Layout(
         val segmentDataStart: Long,
         val cuesPosition: Long?,
         val cuesInHead: Boolean,
-        val timestampScale: Long
+        val timestampScale: Long,
+        /** Track numbers of the video tracks, or null when the head holds no complete Tracks. */
+        val videoTracks: Set<Long>? = null
     )
 
-    private class Header(val id: Long, val size: Long, val dataStart: Int)
+    /** [start] is where the element's ID begins, [dataStart] where its content does. */
+    private class Header(val id: Long, val size: Long, val dataStart: Int, val start: Int)
 
     private fun width(first: Int): Int {
         for (i in 0 until 8) if (first and (0x80 shr i) != 0) return i + 1
@@ -618,7 +711,7 @@ internal object MatroskaStartLayout {
             size = (size shl 8) or x
             if (x != 0xFFL) allOnes = false
         }
-        return Header(id, if (allOnes) -1L else size, sizePos + sizeWidth)
+        return Header(id, if (allOnes) -1L else size, sizePos + sizeWidth, pos)
     }
 
     private fun uint(b: ByteArray, pos: Int, size: Long): Long {
@@ -648,6 +741,7 @@ internal object MatroskaStartLayout {
         var cuesPosition: Long? = null
         var cuesInHead = false
         var timestampScale = 1_000_000L
+        var videoTracks: Set<Long>? = null
         var pos = segmentDataStart
         while (pos < len) {
             val h = header(b, len, pos) ?: break
@@ -678,6 +772,22 @@ internal object MatroskaStartLayout {
                         }
                     }
                 }
+                ID_TRACKS -> if (complete && videoTracks == null) {
+                    val found = HashSet<Long>()
+                    forEachChild(b, h.dataStart, dataEnd.toInt()) { entry ->
+                        if (entry.id != ID_TRACK_ENTRY) return@forEachChild
+                        var number = -1L
+                        var type = -1L
+                        forEachChild(b, entry.dataStart, (entry.dataStart + entry.size).toInt()) { field ->
+                            when (field.id) {
+                                ID_TRACK_NUMBER -> number = uint(b, field.dataStart, field.size)
+                                ID_TRACK_TYPE -> type = uint(b, field.dataStart, field.size)
+                            }
+                        }
+                        if (type == TRACK_TYPE_VIDEO && number > 0) found += number
+                    }
+                    videoTracks = found
+                }
                 ID_CUES -> {
                     cuesPosition = pos.toLong()
                     cuesInHead = complete
@@ -686,7 +796,7 @@ internal object MatroskaStartLayout {
             if (dataEnd > Int.MAX_VALUE) break
             pos = dataEnd.toInt()
         }
-        return Layout(segmentDataStart.toLong(), cuesPosition, cuesInHead, timestampScale)
+        return Layout(segmentDataStart.toLong(), cuesPosition, cuesInHead, timestampScale, videoTracks)
     }
 
     /** Full size of the Cues element starting at offset 0, header included. */
@@ -721,6 +831,196 @@ internal object MatroskaStartLayout {
                 }
             }
             if (time in 0..targetTicks && cluster >= 0) best = cluster
+        }
+        return best
+    }
+
+    /** What [videoCues] found, and whether it rewrote the Cues. */
+    class VideoCues(
+        val pointsBefore: Int,
+        val pointsAfter: Int,
+        val bytesBefore: Long,
+        val bytesAfter: Long,
+        val rewritten: Boolean,
+        /** The whole element was in the bytes, so [keyframesMs] covers the file. */
+        val complete: Boolean,
+        /** Cue times of the video track (its keyframes), ascending, rounded up to whole ms. */
+        val keyframesMs: LongArray
+    )
+
+    /** One CuePoint: whether it stays, the children that do and its new full length (header included). */
+    private class PointPlan(val keep: Boolean, val whole: Boolean, val parts: List<Header>, val newSize: Long)
+
+    /**
+     * Scans the Cues element at [offset] for the cue points of [videoTracks]. With [rewrite], and when
+     * the whole element is in [b] and something would go, compacts it in place to just those points:
+     * same position, same ID and size-field width, only the video CueTrackPositions in each point,
+     * CRC-32 and Void children dropped, and a Void filling the freed bytes up to the old end, so the
+     * bytes after the Cues stay where they were. ffmpeg cues every subtitle packet, and the extractor
+     * builds a seek index entry for every cue point, which on a many-subtitle file costs a second.
+     */
+    fun videoCues(
+        b: ByteArray,
+        offset: Int,
+        len: Int,
+        timestampScale: Long,
+        videoTracks: Set<Long>,
+        rewrite: Boolean
+    ): VideoCues? {
+        if (videoTracks.isEmpty()) return null
+        val cues = header(b, len, offset) ?: return null
+        if (cues.id != ID_CUES || cues.size < 0) return null
+        val elementEnd = cues.dataStart + cues.size
+        val end = minOf(len.toLong(), elementEnd).toInt()
+        val keyframes = ArrayList<Long>()
+        var points = 0
+        var kept = 0
+        var newContent = 0L
+        var changes = false
+        forEachChild(b, cues.dataStart, end) { child ->
+            when (child.id) {
+                // Dropped by a rewrite (a CRC would no longer match), but no reason for one.
+                ID_CRC32, ID_VOID -> Unit
+                ID_CUE_POINT -> {
+                    points++
+                    val plan = planPoint(b, child, videoTracks)
+                    if (plan.keep) {
+                        kept++
+                        newContent += plan.newSize
+                        if (!plan.whole) changes = true
+                        cueTime(b, child)?.let { ticks ->
+                            keyframes += (ticks * timestampScale + 999_999L) / 1_000_000L
+                        }
+                    } else {
+                        changes = true
+                    }
+                }
+                else -> newContent += child.dataStart + child.size - child.start
+            }
+        }
+        val bytesBefore = elementEnd - offset
+        val headerBytes = cues.dataStart - offset
+        val gap = cues.size - newContent
+        // A one-byte gap can't hold a Void; leave such a file as it is.
+        val canRewrite = rewrite && changes && kept > 0 && elementEnd <= len && gap >= 2
+        if (canRewrite) {
+            var dst = cues.dataStart
+            forEachChild(b, cues.dataStart, end) { child ->
+                when (child.id) {
+                    ID_CRC32, ID_VOID -> Unit
+                    ID_CUE_POINT -> {
+                        val plan = planPoint(b, child, videoTracks)
+                        if (!plan.keep) return@forEachChild
+                        val childEnd = (child.dataStart + child.size).toInt()
+                        if (plan.whole) {
+                            System.arraycopy(b, child.start, b, dst, childEnd - child.start)
+                            dst += childEnd - child.start
+                        } else {
+                            // Same ID and size width as before; the parts only ever move down.
+                            val idWidth = width(b[child.start].toInt() and 0xFF)
+                            val sizeWidth = child.dataStart - child.start - idWidth
+                            System.arraycopy(b, child.start, b, dst, idWidth)
+                            writeVint(b, dst + idWidth, sizeWidth, plan.newSize - idWidth - sizeWidth)
+                            dst += idWidth + sizeWidth
+                            for (part in plan.parts) {
+                                val partLength = (part.dataStart + part.size - part.start).toInt()
+                                System.arraycopy(b, part.start, b, dst, partLength)
+                                dst += partLength
+                            }
+                        }
+                    }
+                    else -> {
+                        val length = (child.dataStart + child.size - child.start).toInt()
+                        System.arraycopy(b, child.start, b, dst, length)
+                        dst += length
+                    }
+                }
+            }
+            check(dst.toLong() == cues.dataStart + newContent) { "cues rewrite size mismatch" }
+            val sizeWidth = cues.dataStart - offset - width(b[offset].toInt() and 0xFF)
+            writeVint(b, cues.dataStart - sizeWidth, sizeWidth, newContent)
+            writeVoid(b, dst, gap)
+        }
+        return VideoCues(
+            pointsBefore = points,
+            pointsAfter = if (canRewrite) kept else points,
+            bytesBefore = bytesBefore,
+            bytesAfter = if (canRewrite) headerBytes + newContent else bytesBefore,
+            rewritten = canRewrite,
+            complete = elementEnd <= len,
+            keyframesMs = keyframes.sorted().toLongArray()
+        )
+    }
+
+    private fun planPoint(b: ByteArray, point: Header, videoTracks: Set<Long>): PointPlan {
+        val parts = ArrayList<Header>()
+        var video = 0
+        var other = 0
+        var dropped = false
+        forEachChild(b, point.dataStart, (point.dataStart + point.size).toInt()) { field ->
+            when (field.id) {
+                ID_CUE_TRACK_POSITIONS -> {
+                    var track = -1L
+                    forEachChild(b, field.dataStart, (field.dataStart + field.size).toInt()) { position ->
+                        if (position.id == ID_CUE_TRACK) track = uint(b, position.dataStart, position.size)
+                    }
+                    if (track in videoTracks) {
+                        video++
+                        parts += field
+                    } else {
+                        other++
+                    }
+                }
+                ID_CRC32, ID_VOID -> dropped = true
+                else -> parts += field
+            }
+        }
+        if (video == 0) return PointPlan(keep = false, whole = false, parts = emptyList(), newSize = 0L)
+        val whole = other == 0 && !dropped
+        val headerLength = point.dataStart - point.start
+        if (whole) return PointPlan(true, true, parts, point.dataStart + point.size - point.start)
+        val content = parts.sumOf { it.dataStart + it.size - it.start }
+        return PointPlan(true, false, parts, headerLength + content)
+    }
+
+    private fun cueTime(b: ByteArray, point: Header): Long? {
+        var time: Long? = null
+        forEachChild(b, point.dataStart, (point.dataStart + point.size).toInt()) { field ->
+            if (field.id == ID_CUE_TIME) time = uint(b, field.dataStart, field.size)
+        }
+        return time
+    }
+
+    /** Writes [value] as an EBML size of exactly [width] bytes. */
+    private fun writeVint(b: ByteArray, pos: Int, width: Int, value: Long) {
+        require(width in 1..8 && value >= 0 && value < (1L shl (7 * width)) - 1) { "size $value does not fit $width bytes" }
+        for (i in 0 until width) b[pos + i] = (value ushr (8 * (width - 1 - i))).toByte()
+        b[pos] = (b[pos].toInt() or (0x80 ushr (width - 1))).toByte()
+    }
+
+    /** A Void element exactly [length] (at least 2) bytes long at [pos]; its content is left as is. */
+    private fun writeVoid(b: ByteArray, pos: Int, length: Long) {
+        b[pos] = ID_VOID.toByte()
+        if (length <= 9) {
+            writeVint(b, pos + 1, (length - 1).toInt(), 0L)
+        } else {
+            writeVint(b, pos + 1, 8, length - 9)
+        }
+    }
+
+    /** Last video keyframe at or before [positionMs], from [keyframesMs] (ascending). */
+    fun keyframeAtOrBefore(keyframesMs: LongArray, positionMs: Long): Long? {
+        var low = 0
+        var high = keyframesMs.size - 1
+        var best: Long? = null
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (keyframesMs[mid] <= positionMs) {
+                best = keyframesMs[mid]
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
         }
         return best
     }

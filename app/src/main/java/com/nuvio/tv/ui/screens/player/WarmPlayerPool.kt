@@ -15,6 +15,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import com.nuvio.tv.core.player.DolbyVisionBaseLayerPolicy
 import com.nuvio.tv.core.player.DolbyVisionConversionConfig
@@ -74,11 +75,23 @@ internal class WarmPlayer(
         return player
     }
 
-    /** The warm player was prepared at the card's resume point; seek only if the screen wants another. */
-    fun seekIfMoved(positionMs: Long) {
+    /**
+     * The warm player was prepared at the card's resume point; seek only if the screen wants another.
+     * [previousSync]: land on the keyframe before [positionMs] (this one seek only).
+     */
+    fun seekIfMoved(positionMs: Long, previousSync: Boolean) {
         if (abs(player.currentPosition - positionMs) <= RESUME_TOLERANCE_MS) return
         Log.i(TAG, "warm player at ${player.currentPosition}ms, screen resumes at ${positionMs}ms; seeking")
-        player.seekTo(positionMs)
+        if (previousSync) {
+            // Seek parameters apply when the playback thread handles the seek, so restoring them
+            // right after leaves every later seek as it was.
+            val previous = player.seekParameters
+            player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+            player.seekTo(positionMs)
+            player.setSeekParameters(previous)
+        } else {
+            player.seekTo(positionMs)
+        }
     }
 
     /** Hands the screen's listeners what the warm player already reported while nobody listened. */
@@ -180,6 +193,11 @@ internal object WarmPlayerPool {
         filename: String?,
         settings: PlayerSettings
     ) {
+        if (!StartupExperimentToggles.warm) {
+            release(reason = "toggle_off")
+            skip("toggle_off (${StartupExperimentToggles.PROP_WARM}=0)")
+            return
+        }
         val request = PlayerMediaSourceFactory.normalizePlaybackRequest(url, headers)
         val key = WarmPlayerPolicy.key(request.url, request.headers)
         current?.let { existing ->
@@ -353,8 +371,15 @@ internal object WarmPlayerPool {
                 filename = filename,
                 audioDelayUsProvider = { hooks.audioDelayUs() }
             )
-            if (resumePositionMs > 0L) {
-                player.setMediaSource(mediaSource, resumePositionMs)
+            // Start on the keyframe the screen will resume at, so adopting needs no seek.
+            val startPositionMs = StreamStartupPreloader.resumeStartPosition(
+                StreamStartupPreloader.videoKeyframes(url, headers), resumePositionMs
+            )
+            if (startPositionMs != resumePositionMs) {
+                Log.i(STARTUP_TRACE_TAG, "ksync warm resume=${resumePositionMs}ms keyframe=${startPositionMs}ms")
+            }
+            if (startPositionMs > 0L) {
+                player.setMediaSource(mediaSource, startPositionMs)
             } else {
                 player.setMediaSource(mediaSource)
             }

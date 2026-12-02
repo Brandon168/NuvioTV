@@ -701,12 +701,18 @@ internal fun PlayerRuntimeController.initializePlayer(
 
             val rebuildingPlayer = _exoPlayer != null || mpvView != null
             val startupSubtitleConfigurations = buildStartupSubtitleConfigurations(startupSubtitlePreparation)
+            // Family A/B switches (debug.nuvio.*), read once per play.
+            val toggles = StartupExperimentToggles.read()
+            if (!rebuildingPlayer) startupTrace("toggles $toggles")
+            // Read before the warm take claims the preload: the keyframes a first start can begin on.
+            val resumeKeyframes = if (rebuildingPlayer) null else StreamStartupPreloader.videoKeyframes(url, headers)
             // A player prepared while the card held focus skips the build, prepare and first buffering.
             val warmTake = WarmPlayerPool.take(
                 url = url,
                 headers = headers,
                 recipe = exoRecipe,
                 blockedReason = when {
+                    !toggles.warm -> "toggle_off"
                     rebuildingPlayer -> "rebuild"
                     startupSubtitleConfigurations.isNotEmpty() -> "startup_subtitles"
                     currentStreamCacheKey != null -> "cache_key"
@@ -816,7 +822,20 @@ internal fun PlayerRuntimeController.initializePlayer(
                 val secondary = playerSettings.subtitleStyle.secondaryPreferredLanguage
                 applySubtitlePreferences(preferred, secondary)
                 applyStartupSubtitlePreparation(startupSubtitlePreparation)
-                val initialResumePosition = resolvePendingInitialResumePosition()
+                val savedResumePosition = resolvePendingInitialResumePosition()
+                // A first start resumes on the keyframe before the saved point (debug.nuvio.ksync),
+                // so the decoder doesn't decode and drop up to a GOP before the first picture.
+                val initialResumePosition = if (toggles.ksync) {
+                    StreamStartupPreloader.resumeStartPosition(resumeKeyframes, savedResumePosition)
+                } else {
+                    savedResumePosition
+                }
+                if (savedResumePosition > 0L && !rebuildingPlayer) {
+                    startupTrace(
+                        "ksync resume=${savedResumePosition}ms start=${initialResumePosition}ms " +
+                            "keyframes=${resumeKeyframes?.size ?: "none"} enabled=${toggles.ksync}"
+                    )
+                }
                 playbackAnalyticsDiagnostics.setStartupStartPosition(initialResumePosition)
                 playbackAnalyticsDiagnostics.recordRawEventLine(
                     "PLAYER_INIT: engine=EXOPLAYER host=${url.safeHost()} " +
@@ -827,7 +846,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 )
                 if (warmPlayer != null) {
                     // The warm player was prepared at the card's resume point; only a moved one seeks.
-                    warmPlayer.seekIfMoved(initialResumePosition)
+                    warmPlayer.seekIfMoved(initialResumePosition, previousSync = toggles.ksync)
                     if (initialResumePosition > 0L) {
                         clearPendingInitialResumePosition()
                         updatePlaybackTimeline(currentPosition = initialResumePosition)
