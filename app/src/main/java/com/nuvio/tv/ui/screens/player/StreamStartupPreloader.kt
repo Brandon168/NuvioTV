@@ -26,6 +26,9 @@ private const val PRELOAD_TAG = "StreamPreload"
 private const val STARTUP_TRACE_TAG = "StartupTrace"
 // A prepare read this slow is worth a mark even when it was served: it says where the start's time went.
 private const val SLOW_PREP_READ_MS = 300L
+// How far ahead of the preload's open connection a read may land and still continue on it (a seek
+// that skips a little block data) instead of opening the stream again.
+private const val LIVE_FORWARD_SLACK_BYTES = 512L * 1024
 
 /**
  * What a preload holds for one stream: the bytes ExoPlayer reads before its first frame (the
@@ -53,8 +56,18 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
     @Volatile var released = false
         private set
     @Volatile var job: Job? = null
+    /** True when this preload was warmed at a resume point (the only warm case with a dwell risk). */
+    @Volatile var resumeStart = false
+    /** Where the window the player reads into ends, or -1 while the preload holds no such window. */
+    @Volatile var connectionAt = -1L
+        private set
+    /** How the same stream is opened again at [connectionAt] (see [StreamStartupPreloader.prewarm]). */
+    @Volatile var opener: DataSource.Factory? = null
+    @Volatile var uri: Uri? = null
     private var live: DataSource? = null
     private var livePosition = -1L
+    private var prewarming = false
+    private val skipBuffer = ByteArray(64 * 1024)
 
     fun markReady() = ready.countDown()
 
@@ -90,13 +103,54 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
         }
         live = source
         livePosition = position
+        connectionAt = position
     }
 
-    /** Hands over the open connection, once, to a reader that continues exactly where it stands. */
+    /** Takes the connection [StreamStartupPreloader.prewarm] opened ahead of the player's read. */
+    @Synchronized
+    fun offerLive(source: DataSource, position: Long): Boolean {
+        if (released || live != null) return false
+        live = source
+        livePosition = position
+        return true
+    }
+
+    /** Reserves the preload for one prewarm; false when it already has a connection or is busy. */
+    @Synchronized
+    fun beginPrewarm(): Boolean {
+        if (released || prewarming || live != null || connectionAt < 0L) return false
+        prewarming = true
+        return true
+    }
+
+    @Synchronized
+    fun endPrewarm() {
+        prewarming = false
+    }
+
+    /**
+     * Hands over the open connection, once, to a reader that continues at [position]: either exactly
+     * where it stands or a little ahead of it (the bytes in between are dropped, no round trip).
+     * Null when it stands behind [position], too far ahead, or is gone.
+     */
     @Synchronized
     fun takeLive(position: Long): DataSource? {
         val source = live ?: return null
-        if (position != livePosition) return null
+        if (position < livePosition || position - livePosition > LIVE_FORWARD_SLACK_BYTES) return null
+        var skipped = position - livePosition
+        while (skipped > 0L) {
+            val read = try {
+                source.read(skipBuffer, 0, minOf(skipped, skipBuffer.size.toLong()).toInt())
+            } catch (_: IOException) {
+                C.RESULT_END_OF_INPUT
+            }
+            if (read == C.RESULT_END_OF_INPUT) {
+                closeQuietly(source)
+                live = null
+                return null
+            }
+            skipped -= read
+        }
         live = null
         return source
     }
@@ -134,6 +188,9 @@ internal object StreamStartupPreloader {
     // block data there before the player's own seek; holding that too keeps prepare off the network.
     private const val RESUME_HEAD_TAIL_BYTES = 1024 * 1024
     private const val RESUME_CLUSTER_BYTES = 2 * 1024 * 1024
+    // When the keyframe snap and the saved position land on different clusters, the merged window
+    // (from the earlier cluster past the later one) stops growing here.
+    private const val RESUME_CLUSTER_MAX_BYTES = 8 * 1024 * 1024
     private const val CUES_FIRST_READ_BYTES = 256 * 1024
     private const val CUES_MAX_BYTES = 4 * 1024 * 1024
     // Matroska writers put small elements (tags) after the Cues; reading them must not reopen.
@@ -222,11 +279,49 @@ internal object StreamStartupPreloader {
             candidate
         }
         Log.i(PRELOAD_TAG, "player claimed preload for ${preload.owner}")
+        prewarm(preload)
         scope.launch {
             delay(CLAIMED_RETIRE_MS)
             preload.retire()
         }
         return preload
+    }
+
+    /**
+     * Opens the stream where the first read past the held window will continue, now, so that read
+     * finds a connection waiting instead of paying a round trip on the extractor's thread (which is
+     * the network fallback prepare cannot wait out). The preload's own connection is dropped after
+     * [LIVE_MAX_IDLE_MS] and the server may close it sooner, so a press after a longer look at the
+     * title page is exactly the case that needs this. Only for a resume warm (the window the read
+     * crosses is its own) and off with `debug.nuvio.prep=0`, like the rest of prepare's serving.
+     */
+    fun prewarm(preload: StreamStartupPreload) {
+        if (!StartupExperimentToggles.prep || !preload.resumeStart) return
+        val at = preload.connectionAt
+        val factory = preload.opener ?: return
+        val uri = preload.uri ?: return
+        if (!preload.beginPrewarm()) return
+        scope.launch {
+            val startedAt = SystemClock.elapsedRealtime()
+            try {
+                val source = factory.createDataSource()
+                source.open(DataSpec.Builder().setUri(uri).setPosition(at).build())
+                if (preload.offerLive(source, at)) {
+                    Log.i(
+                        PRELOAD_TAG,
+                        "continuation opened at $at in ${SystemClock.elapsedRealtime() - startedAt}ms"
+                    )
+                } else {
+                    closeQuietly(source)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(PRELOAD_TAG, "continuation open failed at $at: ${e.javaClass.simpleName} ${e.message}")
+            } finally {
+                preload.endPrewarm()
+            }
+        }
     }
 
     private suspend fun run(
@@ -241,6 +336,9 @@ internal object StreamStartupPreloader {
         val startedAt = SystemClock.elapsedRealtime()
         val factory = PlayerPlaybackNetworking.createDataSourceFactory(context, headers)
         val uri = Uri.parse(url)
+        preload.opener = factory
+        preload.uri = uri
+        preload.resumeStart = resumePositionMs > 0L
         val ranges = ArrayList<StreamStartupPreload.Range>(3)
         var live: DataSource? = null
         try {
@@ -287,22 +385,45 @@ internal object StreamStartupPreloader {
             }
             cues?.let { ranges += it }
             if (resumePositionMs > 0L && layout != null) {
-                // The player starts where a keyframe resume puts it; fetch that cluster.
-                val startMs = resumeStartPosition(preload.videoKeyframesMs, resumePositionMs)
-                val clusterPosition = cueSource?.let { range ->
+                // The player starts on the keyframe a resume lands on (debug.nuvio.ksync) or, with
+                // that off, on the saved position itself, and each of the two starts at its own cue
+                // cluster. Hold a window from the earlier cluster past the later one, so whichever
+                // position the press uses, its first read is here: prepare reading past the end of a
+                // window that was anchored on the other position is the network fallback prep_miss
+                // marks.
+                fun clusterOf(startMs: Long): Long? = cueSource?.let { range ->
                     val offset = (layout.cuesPosition!! - range.start).toInt()
                     MatroskaStartLayout.clusterBefore(
                         range.bytes, offset, range.length, layout.timestampScale, startMs
                     )
                 }?.let { layout.segmentDataStart + it }
-                if (clusterPosition != null && ranges.none { it.contains(clusterPosition) }) {
+                val snappedMs = resumeStartPosition(preload.videoKeyframesMs, resumePositionMs)
+                val snappedCluster = clusterOf(snappedMs)
+                val rawCluster = if (snappedMs != resumePositionMs) clusterOf(resumePositionMs) else null
+                val window = resumeWarmWindow(
+                    snappedCluster = snappedCluster,
+                    rawCluster = rawCluster,
+                    mergeStarts = StartupExperimentToggles.prep,
+                    clusterBytes = RESUME_CLUSTER_BYTES,
+                    maxBytes = RESUME_CLUSTER_MAX_BYTES
+                )
+                val windowStart = window.start
+                val windowLength = window.length
+                if (windowStart != null) {
+                    Log.i(
+                        PRELOAD_TAG,
+                        "resume window start=$windowStart len=$windowLength snapped=${snappedMs}ms " +
+                            "raw=${resumePositionMs}ms clusters=$snappedCluster/$rawCluster"
+                    )
+                }
+                if (windowStart != null && ranges.none { it.contains(windowStart) }) {
                     val source = factory.createDataSource()
                     live = source
-                    val opened = source.open(DataSpec.Builder().setUri(uri).setPosition(clusterPosition).build())
-                    rememberResponse(preload, source, opened, position = clusterPosition)
-                    val cluster = readRange(preload, source, clusterPosition, RESUME_CLUSTER_BYTES)
+                    val opened = source.open(DataSpec.Builder().setUri(uri).setPosition(windowStart).build())
+                    rememberResponse(preload, source, opened, position = windowStart)
+                    val cluster = readRange(preload, source, windowStart, windowLength)
                     ranges += cluster
-                    if (cluster.length == RESUME_CLUSTER_BYTES) {
+                    if (cluster.length == windowLength) {
                         preload.setLive(source, cluster.end)
                     } else {
                         closeQuietly(source)
@@ -675,7 +796,6 @@ internal class PreloadedStartDataSource(
     }
 
     private fun readContinuation(buffer: ByteArray, offset: Int, length: Int): Int {
-        fallBack(position)
         // An extractor seek can land back in a held range and leave it again; a connection opened for
         // another position answers with the wrong bytes, so reopen at this one.
         if (continuation != null && continuationPosition != position) closeContinuation()
@@ -689,19 +809,29 @@ internal class PreloadedStartDataSource(
             // The idle preload connection was dropped by the server; reopen where it stood.
             Log.w(PRELOAD_TAG, "preloaded connection failed at $position (${e.message}); reopening")
             closeContinuation()
+            fallBack(position)
             val reopened = openUpstreamAt(position)
             reopened.read(buffer, offset, length).also { if (it > 0) continuationPosition = position + it }
         }
     }
 
+    /**
+     * The connection to read past the preloaded bytes on: the preload's own if it still stands at
+     * this position, which costs no round trip and so is still the preload serving prepare (marked
+     * `src_live`), else the network — the one case it cannot serve, marked once by [fallBack].
+     */
     private fun openContinuation(): DataSource {
+        // With debug.nuvio.prep=0 this open serves only the range it was opened at, as it did before
+        // the window work: the first read past it is the miss, whatever it continues on.
+        if (!serveHeld) fallBack(position)
         preload.takeLive(position)?.let { source ->
             continuation = source
             continuationIsUpstream = false
             continuationPosition = position
-            StartupTraceMarks.mark("src_live", "pos=$position")
+            StartupTraceMarks.mark("src_live", "pos=$position served=${servedFromMemory}B")
             return source
         }
+        fallBack(position)
         return openUpstreamAt(position)
     }
 
@@ -769,9 +899,38 @@ internal class PreloadedStartDataSource(
     }
 }
 
+/** The bytes a resume warm holds, and where they start: [start] is null when there is no start cluster. */
+internal class ResumeWarmWindow(val start: Long?, val length: Int)
+
+/**
+ * Where the window a resume warm holds begins and how long it is.
+ *
+ * A resume can start at one of two positions: [snappedCluster], the cue cluster of the keyframe the
+ * resume snaps to (`debug.nuvio.ksync`), or [rawCluster], the cue cluster of the saved position
+ * itself (the toggle off). With [mergeStarts] the window runs from the earlier of the two past the
+ * later one, so a press on either position reads from the preload: a window anchored on one of them
+ * leaves the other's first read to the network. One cluster ([clusterBytes]) past the later start,
+ * capped at [maxBytes].
+ */
+internal fun resumeWarmWindow(
+    snappedCluster: Long?,
+    rawCluster: Long?,
+    mergeStarts: Boolean,
+    clusterBytes: Int,
+    maxBytes: Int
+): ResumeWarmWindow {
+    if (snappedCluster == null || rawCluster == null || !mergeStarts) {
+        return ResumeWarmWindow(snappedCluster, clusterBytes)
+    }
+    val start = minOf(snappedCluster, rawCluster)
+    val length = (maxOf(snappedCluster, rawCluster) - start + clusterBytes)
+        .coerceAtMost(maxBytes.toLong())
+        .toInt()
+    return ResumeWarmWindow(start, length)
+}
+
 /** Reads just enough Matroska structure to find the Cues index and the cluster a resume starts at. */
-internal object MatroskaStartLayout {
-    private const val ID_EBML = 0x1A45DFA3L
+internal object MatroskaStartLayout {    private const val ID_EBML = 0x1A45DFA3L
     private const val ID_SEGMENT = 0x18538067L
     private const val ID_SEEK_HEAD = 0x114D9B74L
     private const val ID_SEEK = 0x4DBBL
