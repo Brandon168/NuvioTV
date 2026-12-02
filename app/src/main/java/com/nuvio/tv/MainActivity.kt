@@ -465,9 +465,50 @@ open class MainActivity : ComponentActivity() {
             }
 
             var profileSwitchedManually by remember { mutableStateOf(false) }
+
+            // nuvio://play/<type>/<id>?profile=<name or position>: start on that profile instead of asking
+            // "Who's watching?". An unknown or PIN-locked profile (or lock states that can't be read) falls back
+            // to the usual startup; the title then plays on whichever profile is chosen.
+            val startupDeepLink by pendingDeepLinkUrl.collectAsState()
+            val playLinkProfile = remember(startupDeepLink) {
+                (startupDeepLink?.let(DeepLinkParser::parse) as? AppDeepLink.Play)?.profile
+            }
+            var playLinkProfileSettledFor by remember { mutableStateOf<String?>(null) }
+            val playLinkProfilePending = playLinkProfile != null && playLinkProfileSettledFor != startupDeepLink
+            LaunchedEffect(startupDeepLink, authState is AuthState.Loading) {
+                val url = startupDeepLink ?: return@LaunchedEffect
+                val wanted = playLinkProfile ?: return@LaunchedEffect
+                if (authState is AuthState.Loading || playLinkProfileSettledFor == url) return@LaunchedEffect
+                val profile = profileManager.findProfile(wanted)
+                val lockStates = if (profile == null) null else if (authState is AuthState.FullAccount) {
+                    profileSyncService.pullProfileLockStates().getOrNull()
+                } else {
+                    emptyMap()
+                }
+                val usable = profile != null && lockStates != null && lockStates[profile.id] != true
+                if (profile != null && usable && !(hasSelectedProfileThisSession && activeProfileId == profile.id)) {
+                    if (hasSelectedProfileThisSession) {
+                        // Already running on another profile: the same reset as switching profiles by hand.
+                        startupSession++
+                        profileSwitchedManually = true
+                        hasSelectedProfileThisSession = false
+                        withFrameNanos { }
+                    }
+                    profileManager.setActiveProfile(profile.id)
+                    splashTriggered = true
+                    hasSelectedProfileThisSession = true
+                    if (authManager.authState.value is AuthState.FullAccount) {
+                        startupSyncService.requestSyncNow()
+                    }
+                } else if (profile == null || !usable) {
+                    Log.w("MainActivity", "Play link profile '$wanted' not usable (found=${profile != null}); using normal startup")
+                }
+                playLinkProfileSettledFor = url
+            }
+
             val shouldAutoSelectProfile = rememberLastProfileEnabled &&
                 hasEverSelectedProfile && !activeProfileHasPin &&
-                !hasSelectedProfileThisSession && !profileSwitchedManually
+                !hasSelectedProfileThisSession && !profileSwitchedManually && !playLinkProfilePending
             if (shouldAutoSelectProfile && !splashTriggered) {
                 splashTriggered = true
                 hasSelectedProfileThisSession = true
@@ -793,7 +834,10 @@ open class MainActivity : ComponentActivity() {
                     val shouldShowProfileSelection =
                         !hasSelectedProfileThisSession && (profiles.size > 1 || activeProfileHasPin)
 
-                    if (shouldShowProfileSelection) {
+                    if (playLinkProfilePending) {
+                        // A play link is choosing the profile; keep the splash up instead of the picker.
+                        startupDestination = StartupDestination.Loading
+                    } else if (shouldShowProfileSelection) {
                         startupDestination = if (splashTriggered) StartupDestination.Loading else StartupDestination.ProfileSelection
                         ProfileSelectionScreen(
                             onProfileClicked = {
@@ -991,7 +1035,7 @@ open class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    LaunchedEffect(navController, layoutChosen, pendingDeepLink) {
+                    LaunchedEffect(navController, layoutChosen, pendingDeepLink, playLinkProfilePending) {
                         val url = pendingDeepLink ?: return@LaunchedEffect
                         if (!layoutChosen) return@LaunchedEffect
                         when (val deepLink = DeepLinkParser.parse(url)) {
@@ -1001,6 +1045,22 @@ open class MainActivity : ComponentActivity() {
                                     Screen.Detail.createRoute(
                                         itemId = deepLink.id,
                                         itemType = deepLink.type
+                                    )
+                                ) {
+                                    launchSingleTop = true
+                                }
+                            }
+                            is AppDeepLink.Play -> {
+                                // Wait until the link's profile is applied (or given up on).
+                                if (playLinkProfilePending) return@LaunchedEffect
+                                pendingDeepLinkUrl.value = null
+                                playLinkProfileSettledFor = null
+                                navController.navigate(
+                                    Screen.Detail.createRoute(
+                                        itemId = deepLink.id,
+                                        itemType = deepLink.type,
+                                        returnToHomeOnBack = true,
+                                        playOnLoad = true
                                     )
                                 ) {
                                     launchSingleTop = true

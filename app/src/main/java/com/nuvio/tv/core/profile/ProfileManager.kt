@@ -72,6 +72,14 @@ class ProfileManager @Inject constructor(
         }
     }
 
+    /** A stored profile by name (ignoring case) or 1-based position, e.g. from a deep link. */
+    suspend fun findProfile(nameOrPosition: String): UserProfile? {
+        val stored = profileDataStore.profilesList.first()
+        val key = nameOrPosition.trim()
+        return stored.firstOrNull { it.name.trim().equals(key, ignoreCase = true) }
+            ?: key.toIntOrNull()?.let { stored.getOrNull(it - 1) }
+    }
+
     suspend fun setRememberLastProfileEnabled(enabled: Boolean) {
         profileDataStore.setRememberLastProfileEnabled(enabled)
     }
