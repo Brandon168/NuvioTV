@@ -454,6 +454,7 @@ fun ContinueWatchingCard(
     posterTitleOverride: TextStyle? = null
 ) {
     ContinueWatchingFocusPrefetchEffect(item, isFocused)
+    val onPress = rememberPlayPressAction(remember(item) { item.toPlaybackPrefetchTarget() }, onClick)
     val isPosterStyle = cardStyle == ContinueWatchingCardStyle.POSTER
     val isWideStyle = cardStyle == ContinueWatchingCardStyle.WIDE
     val effectiveEpisodeThumbnails =
@@ -633,7 +634,7 @@ fun ContinueWatchingCard(
             if (longPressTriggered) {
                 longPressTriggered = false
             } else {
-                onClick()
+                onPress()
             }
         },
         modifier = modifier

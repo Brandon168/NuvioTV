@@ -18,6 +18,9 @@ object PlayerSessionTracker {
 
     val isSessionOpen: Flow<Boolean> = openSessions.map { it > 0 }.distinctUntilChanged()
 
+    /** Whether a player is open right now. */
+    val isOpen: Boolean get() = openSessions.value > 0
+
     fun open(): Session {
         openSessions.update { it + 1 }
         return Session()

@@ -138,6 +138,10 @@ fun HeroContentSection(
         target = playPrefetchTarget?.takeIf { isPlayEnabled },
         isFocused = isPlayButtonFocused
     )
+    val onPlayPress = com.nuvio.tv.ui.components.rememberPlayPressAction(
+        playPrefetchTarget?.takeIf { isPlayEnabled },
+        onPlayClick
+    )
     val isSeriesApi = remember(meta.apiType) {
         meta.apiType.equals("series", ignoreCase = true) || meta.apiType.equals("tv", ignoreCase = true)
     }
@@ -267,7 +271,7 @@ fun HeroContentSection(
                         PlayButton(
                             text = if (isPlayEnabled) nextToWatch?.displayText else stringResource(R.string.playback_unavailable),
                             enabled = isPlayEnabled,
-                            onClick = onPlayClick,
+                            onClick = onPlayPress,
                             modifier = Modifier.onFocusChanged { isPlayButtonFocused = it.isFocused },
                             onLongPress = onPlayLongPress,
                             focusRequester = playButtonFocusRequester,

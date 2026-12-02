@@ -38,6 +38,9 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
     }
 
     private val ready = CountDownLatch(1)
+    private val settled = CountDownLatch(1)
+    /** The frame rate probed from the preloaded head, for a display switch at the press. */
+    @Volatile var frameRate: FrameRateUtils.FrameRateDetection? = null
     @Volatile var ranges: List<Range> = emptyList()
     @Volatile var totalLength: Long = C.LENGTH_UNSET.toLong()
     @Volatile var resolvedUri: Uri? = null
@@ -49,6 +52,13 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
     private var livePosition = -1L
 
     fun markReady() = ready.countDown()
+
+    /** Done with the start and the frame-rate probe, so a player can read without competing. */
+    fun markSettled() = settled.countDown()
+
+    /** Blocks up to [waitMs] for [markSettled]; true once settled and still usable. */
+    fun awaitSettled(waitMs: Long): Boolean =
+        settled.await(waitMs, TimeUnit.MILLISECONDS) && !released && ranges.isNotEmpty()
 
     /** The range holding [position], waiting up to [waitMs] for a preload still in flight. */
     fun rangeFor(position: Long, waitMs: Long): Range? {
@@ -96,6 +106,7 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
         job?.cancel()
         retire()
         ready.countDown()
+        settled.countDown()
     }
 }
 
@@ -171,6 +182,17 @@ internal object StreamStartupPreloader {
         } ?: return
         Log.d(PRELOAD_TAG, "released unused preload for $owner")
         released.release()
+    }
+
+    /** The preload [owner]'s focus started, if it is still held. */
+    fun preloadFor(owner: String): StreamStartupPreload? = synchronized(this) {
+        current?.takeIf { it.owner == owner && !it.released }
+    }
+
+    /** Reads the preload for this stream without taking it out of the focus lifecycle. */
+    fun share(url: String, headers: Map<String, String>): StreamStartupPreload? {
+        val key = keyFor(url, headers)
+        return synchronized(this) { current?.takeIf { it.key == key && !it.released } }
     }
 
     /** Takes the preload for this playback if there is one; it then leaves the focus lifecycle. */
@@ -270,6 +292,7 @@ internal object StreamStartupPreloader {
             if (probeFrameRate && layout != null) {
                 probeFrameRateFromHead(context, preload, url, headers, head, filename)
             }
+            preload.markSettled()
         } catch (e: CancellationException) {
             live?.let(::closeQuietly)
             throw e
@@ -279,6 +302,7 @@ internal object StreamStartupPreloader {
             if (ranges.isNotEmpty()) {
                 preload.ranges = ranges.sortedBy { it.start }
                 preload.markReady()
+                preload.markSettled()
             } else {
                 preload.release()
                 release(preload.owner)
@@ -299,7 +323,10 @@ internal object StreamStartupPreloader {
         head: StreamStartupPreload.Range,
         filename: String?
     ) {
-        if (FrameRateUtils.getCachedFrameRate(url, headers, filename) != null) return
+        FrameRateUtils.getCachedFrameRate(url, headers, filename)?.let { cached ->
+            preload.frameRate = cached
+            return
+        }
         val startedAt = SystemClock.elapsedRealtime()
         val file = try {
             java.io.File.createTempFile("afr_preload_", ".tmp", context.cacheDir)
@@ -318,6 +345,7 @@ internal object StreamStartupPreloader {
             )
             if (detection != null) {
                 FrameRateUtils.cacheFrameRate(url, headers, detection, filename)
+                preload.frameRate = detection
             }
             Log.i(
                 PRELOAD_TAG,

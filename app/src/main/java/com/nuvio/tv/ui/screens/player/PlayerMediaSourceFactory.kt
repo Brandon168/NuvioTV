@@ -74,6 +74,9 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
     // Called on a loader thread with the url a progressive stream opened at after a redirect.
     @Volatile var onStreamRedirected: ((requestedUrl: String, resolvedUrl: String) -> Unit)? = null
 
+    /** Read the focus preload without taking it, so a player that may be discarded leaves it claimable. */
+    var sharePreload = false
+
     // Takes the caller's context because this factory only holds the application one, which ignores the in-app language.
     fun vodCacheStateLabel(context: Context): String = when {
         currentVodCacheActive ->
@@ -251,7 +254,11 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
             PlayerPlaybackNetworking.createHttpDataSourceFactory(sanitizedHeaders, useLongReadTimeout = true)
         } else {
             // A Continue Watching focus preload already holds this stream's start and an open connection.
-            val preload = if (!isHls && !isDash) StreamStartupPreloader.claim(url, sanitizedHeaders) else null
+            val preload = when {
+                isHls || isDash -> null
+                sharePreload -> StreamStartupPreloader.share(url, sanitizedHeaders)
+                else -> StreamStartupPreloader.claim(url, sanitizedHeaders)
+            }
             if (preload != null) {
                 PreloadedStartDataSource.Factory(httpDataSourceFactory, preload)
             } else {

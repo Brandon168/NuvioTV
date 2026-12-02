@@ -1447,6 +1447,8 @@ open class MainActivity : ComponentActivity() {
         externalPlaybackTracker.onExternalPlayerCoveredApp()
         super.onStop()
         startupSyncService.stopPeriodicSurfacePulls()
+        // Nobody is about to press play on a backgrounded app; free the decoder and connection.
+        com.nuvio.tv.ui.screens.player.WarmPlayerPool.release(reason = "background")
         // App going to background (e.g. user returning to the launcher): reconcile the
         // Continue Watching channel once so Projectivy repaints it with fresh progress.
         androidTvChannelSyncService.onForegroundChanged(false)
