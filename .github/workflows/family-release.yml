@@ -24,6 +24,7 @@ on:
 # read-only token; publishing with the write token happens in a separate job that runs no repository code.
 permissions:
   contents: read
+  actions: read  # list earlier benchmark artifacts when picking a benchmark revision
 
 concurrency:
   group: family-release-${{ github.ref }}-${{ inputs.mode }}
@@ -46,14 +47,23 @@ jobs:
         id: version
         env:
           REQUESTED: ${{ inputs.revision }}
+          MODE: ${{ inputs.mode }}
         run: |
           upstream="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -1)"
           [[ "${upstream}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Bad versionName '${upstream}'" >&2; exit 1; }
           if [[ -n "${REQUESTED}" ]]; then
             revision="${REQUESTED}"
           else
-            last="$(gh release list -R "${GITHUB_REPOSITORY}" -L 100 --json tagName --jq '.[].tagName' \
-              | sed -nE "s/^${upstream//./\\.}\+family\.([0-9]+)$/\1/p" | sort -n | tail -1)"
+            uv="${upstream//./\\.}"
+            used="$(gh release list -R "${GITHUB_REPOSITORY}" -L 100 --json tagName --jq '.[].tagName' \
+              | sed -nE "s/^${uv}\+family\.([0-9]+)$/\1/p")"
+            if [[ "${MODE}" == benchmark ]]; then
+              # A benchmark APK installs over the previous test build (com.nuvio.tv.debug), and Android refuses a
+              # lower versionCode: count earlier benchmark artifacts too, not just releases.
+              used+=$'\n'"$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" --paginate --jq '.artifacts[].name' \
+                | sed -nE "s/^nuviotv-${uv}\+family\.([0-9]+)-benchmark$/\1/p")"
+            fi
+            last="$(printf '%s\n' "${used}" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)"
             revision=$(( ${last:-0} + 1 ))
           fi
           [[ "${revision}" =~ ^[1-9][0-9]?$ ]] || { echo "revision must be 1..99, got '${revision}'" >&2; exit 1; }
@@ -164,14 +174,10 @@ jobs:
 
       - name: Unit tests (benchmark)
         # After the artifact upload, so a test failure still leaves the APKs to look at.
-        # One retry: upstream has flaky unit tests (TraktAuthServiceTest > refresh token 400 fails
-        # on maybe half the runs with the identical tree). A real regression fails twice.
         if: inputs.mode == 'benchmark'
         env:
           REVISION: ${{ steps.version.outputs.revision }}
         run: |
-          ./gradlew "-PfamilyRevision=${REVISION}" :app:testFullBenchmarkUnitTest --stacktrace && exit 0
-          echo "::warning::benchmark unit tests failed on the first attempt; retrying once (known flaky upstream tests)"
           ./gradlew "-PfamilyRevision=${REVISION}" :app:testFullBenchmarkUnitTest --stacktrace
 
       - name: Release notes
