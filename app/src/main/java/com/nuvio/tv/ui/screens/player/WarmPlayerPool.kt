@@ -424,6 +424,21 @@ internal object WarmPlayerPool {
         }
         val manualDv81Selected = settings.dv7HandlingMode == Dv7HandlingMode.DV81_LIBDOVI
         val mapDv7ToHevc = effectiveDv7Mode == Dv7HandlingMode.HDR10_BASE_LAYER
+        // The player screen logs the same fields (DV7_AUTO); a mismatch between the two lines is
+        // what makes take() release the warm player with "recipe:...".
+        Log.i(
+            TAG,
+            "warm recipe: requested=${settings.dv7HandlingMode} decision=${autoResult?.decision} " +
+                "effective=$effectiveDv7Mode hdrCapsKnown=${autoResult?.hdrCapsKnown} " +
+                "displayDv=${autoResult?.displayDv} displayHdr10=${autoResult?.displayHdr10} " +
+                "dvheDtb=${autoResult?.codecSupportsDvheDtb} dvheSt=${autoResult?.codecSupportsDvheSt} " +
+                "bridgeReady=${autoResult?.bridgeReady} conversionActive=$conversionActive " +
+                "rawCaps=${runCatching {
+                    context.getSystemService(android.hardware.display.DisplayManager::class.java)
+                        ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                        ?.hdrCapabilities?.supportedHdrTypes?.joinToString(",")
+                }.getOrNull()}"
+        )
         // The extractors read this while the warm player parses the stream.
         com.nuvio.tv.core.player.dvmkv.DolbyVisionCompatibility.setHdr10BaseLayerModeActive(
             when (settings.dv7HandlingMode) {
