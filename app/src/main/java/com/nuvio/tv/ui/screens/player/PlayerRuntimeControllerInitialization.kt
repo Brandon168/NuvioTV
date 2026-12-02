@@ -106,6 +106,17 @@ private const val ADAPTIVE_INITIAL_BITRATE_ESTIMATE_BPS = 25_000_000L
 // rebuffer, where network headroom is what stops the next stall.
 internal const val FAST_START_BUFFER_FOR_PLAYBACK_MS = 400
 internal const val FAST_START_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
+// ── Startup trace (family) ──────────────────────────────────────────────────
+// One line per stage, elapsed from the remote press, so the next round of work goes at the
+// step that actually costs the time instead of the one that looks expensive.
+private fun PlayerRuntimeController.startupTrace(step: String) {
+    val press = launchStartedAtElapsedMs ?: return
+    val sincePress = SystemClock.elapsedRealtime() - press
+    val sinceInit = playerInitializationStartedAtMs.takeIf { it > 0L }
+        ?.let { System.currentTimeMillis() - it } ?: -1L
+    Log.i("StartupTrace", "$step press+${sincePress}ms init+${sinceInit}ms")
+}
+
 // Stock DefaultLoadControl's own min/max stay: min only bounds how long a pause keeps filling.
 private const val FAST_START_MIN_BUFFER_MS = 15_000
 private const val FAST_START_MAX_BUFFER_MS = 50_000
@@ -217,6 +228,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             forceDv7ToHevc = false
             mpvDelayStartAfterAfrSwitch = false
             playerInitializationStartedAtMs = System.currentTimeMillis()
+            startupTrace("init_start")
             // Reset per playback; only the ExoPlayer custom-buffer path sets a real value.
             effectiveBackBufferDurationMs = 0
             currentBitrateAwareLoadControl = null
@@ -1018,6 +1030,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         stripHdr10PlusSei = stripHdr10PlusSei
                     ).let { autoSyncExtractorsFactory(it, url, headers) } // AutoSync hook
 
+            startupTrace("ready_to_build")
             setLoadingStatus(
                 phase = "building_player",
                 message = context.getString(R.string.player_loading_building)
@@ -1082,6 +1095,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             } else {
                 buildDefaultPlayer()
             }
+            startupTrace("player_built")
             _loadControl = loadControl
             activePlayerUsesLibass = useLibass
             libassPipelineSwitchInFlight = false
@@ -1158,6 +1172,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     mediaMetadata = buildMediaSessionMetadata(),
                     cacheKey = currentStreamCacheKey
                 )
+                startupTrace("media_source")
 
                 if (initialResumePosition > 0L) {
                     setMediaSource(initialMediaSource, initialResumePosition)
@@ -1179,6 +1194,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 // Exception: tunneled playback bypasses the normal video rendering pipeline
                 // so onRenderedFirstFrame() never fires — TunneledFirstReady starts on READY.
                 playWhenReady = false
+                startupTrace("prepare")
                 prepare()
 
                 addListener(object : Player.Listener {
@@ -1475,6 +1491,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
+                        if (!hasRenderedFirstFrame) startupTrace("tracks")
                         updateAvailableTracks(tracks)
                     }
 
@@ -1489,6 +1506,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     override fun onRenderedFirstFrame() {
                         val isFirstFrame = !hasRenderedFirstFrame  // capture BEFORE flipping
                         hasRenderedFirstFrame = true
+                        if (isFirstFrame) startupTrace("first_frame")
                         mediaSourceFactory.unlockStartupPrefetch()
                         if (isFirstFrame && _uiState.value.postPlayDismissedForCurrentEpisode) {
                             _uiState.update { it.copy(postPlayDismissedForCurrentEpisode = false) }
