@@ -34,6 +34,13 @@ object DeepLinkParser {
                 val id = pathSegments.firstOrNull()?.let(::normalizeId).orEmpty()
                 if (type.isBlank() || id.isBlank()) null else AppDeepLink.Meta(type = type, id = id)
             }
+            "play" -> parseMetaFromPath(pathSegments)?.let { meta ->
+                AppDeepLink.Play(
+                    type = meta.type,
+                    id = meta.id,
+                    profile = firstParameter(queryParameters(parsedUrl), "profile")
+                )
+            }
             "imdb", "tmdb" -> parseProviderMetaDeepLink(host, pathSegments, parsedUrl)
             "party" -> (pathSegments.firstOrNull() ?: firstParameter(queryParameters(parsedUrl), "code"))
                 ?.let(::normalizePartyCode)
