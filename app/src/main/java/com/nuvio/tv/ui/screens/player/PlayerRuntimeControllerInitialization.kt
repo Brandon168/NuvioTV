@@ -98,6 +98,17 @@ private const val PLAYER_REBUILD_SETTLE_DELAY_MS = 120L
 private const val ADAPTIVE_QUALITY_INCREASE_MIN_DURATION_MS = 2_000
 private const val ADAPTIVE_INITIAL_BITRATE_ESTIMATE_BPS = 25_000_000L
 
+// ── Startup trace (family) ──────────────────────────────────────────────────
+// One line per stage, elapsed from the remote press, so the next round of work goes at the
+// step that actually costs the time instead of the one that looks expensive.
+private fun PlayerRuntimeController.startupTrace(step: String) {
+    val press = launchStartedAtElapsedMs ?: return
+    val sincePress = SystemClock.elapsedRealtime() - press
+    val sinceInit = playerInitializationStartedAtMs.takeIf { it > 0L }
+        ?.let { System.currentTimeMillis() - it } ?: -1L
+    Log.i("StartupTrace", "$step press+${sincePress}ms init+${sinceInit}ms")
+}
+
 internal data class StartupSubtitlePreparation(
     val fetchedSubtitles: List<Subtitle>,
     val attachedSubtitles: List<Subtitle>,
@@ -1470,6 +1481,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     override fun onRenderedFirstFrame() {
                         val isFirstFrame = !hasRenderedFirstFrame  // capture BEFORE flipping
                         hasRenderedFirstFrame = true
+                        if (isFirstFrame) startupTrace("first_frame")
                         mediaSourceFactory.unlockStartupPrefetch()
                         if (isFirstFrame && _uiState.value.postPlayDismissedForCurrentEpisode) {
                             _uiState.update { it.copy(postPlayDismissedForCurrentEpisode = false) }
