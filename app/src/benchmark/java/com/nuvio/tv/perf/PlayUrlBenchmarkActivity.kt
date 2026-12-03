@@ -72,16 +72,18 @@ import kotlin.math.ceil
  * Benchmark (com.nuvio.tv.debug) build only; nothing here is compiled into a release APK.
  *
  *     am start -n com.nuvio.tv.debug/com.nuvio.tv.perf.PlayUrlBenchmarkActivity \
- *         --es url <URL> [--es title <title>]
+ *         --es url <URL> [--es title <title>] [--es afr off|start_stop]
  *
  * It emits the stream player's own `StartupTrace <step> press+<ms> init+<ms>` lines (press,
- * init_start, ready_to_build, player_built, media_source, prepare, tracks, first_frame) so the
+ * init_start, ready_to_build, player_built, afr_*, media_source, prepare, tracks, first_frame) so the
  * existing analyzer can read the first frame, plus one `PlayUrl start` line of its own.
  * The URL's query string carries a token and is never logged: host and path only.
  *
  * Frame Rate Matching is the family.8 Main profile's On start/stop: the stream's rate is probed
  * and the display switched while the player builds, play() waits for the switch, and the original
- * mode is restored when the activity stops.
+ * mode is restored when the activity stops. `--es afr off` runs the AFR-off arm instead (no probe,
+ * no switch, an `afr_off` trace line and `afr mode=OFF` in the start log); leaving the extra out
+ * keeps the start/stop arm exactly as before.
  *
  * The player assembly below mirrors two places in the app on purpose (benchmark code cannot
  * change production paths): WarmPlayerPool.build() for the build order and the player-screen
@@ -123,6 +125,20 @@ class PlayUrlBenchmarkActivity : AppCompatActivity() {
         startupTrace("press")
         Log.i(TAG, "PlayUrl start ${describe(url)} title=${title.ifEmpty { "-" }}")
 
+        // The AFR arm: no extra (or "start_stop") keeps the pinned On start/stop arm; "off" runs the
+        // AFR-off arm. An unknown value plays nothing rather than silently running the wrong arm.
+        val afrExtra = intent?.getStringExtra(EXTRA_AFR)?.trim()?.lowercase().orEmpty()
+        val afrMode = when (afrExtra) {
+            "", "start_stop" -> FrameRateMatchingMode.START_STOP
+            "off" -> FrameRateMatchingMode.OFF
+            else -> {
+                Log.e(TAG, "PlayUrl: unknown afr extra '$afrExtra' (use off|start_stop), nothing played")
+                startupTrace("bad_afr_extra")
+                finish()
+                return
+            }
+        }
+
         val root = PlayerView(this).apply {
             useController = false
             isFocusable = false
@@ -163,20 +179,25 @@ class PlayUrlBenchmarkActivity : AppCompatActivity() {
                     "buffer=${settings.bufferEngineEnabled} parallel=${settings.parallelNetworkEnabled} dv=${settings.dv7HandlingMode}"
             )
             // On start/stop, the family.8 Main profile's value. A fresh benchmark install defaults
-            // to Off, so it is pinned here rather than read, and logged so a run can be told apart.
-            Log.i(TAG, "PlayUrl afr mode=${FrameRateMatchingMode.START_STOP} (pinned) settings=${settings.frameRateMatchingMode}")
-            startPlayback(url = url, settings = settings)
+            // to Off, so it is pinned here rather than read; -e afr off overrides it for the AFR-off
+            // arm. Logged with where it came from, so a run's arm can be told from the log alone.
+            Log.i(
+                TAG,
+                "PlayUrl afr mode=${afrMode.name} (${if (afrExtra.isEmpty()) "pinned" else "extra=$afrExtra"})" +
+                    " settings=${settings.frameRateMatchingMode}"
+            )
+            startPlayback(url = url, settings = settings, afrMode = afrMode)
         }
     }
 
-    private suspend fun startPlayback(url: String, settings: PlayerSettings) {
+    private suspend fun startPlayback(url: String, settings: PlayerSettings, afrMode: FrameRateMatchingMode) {
         val filename = runCatching { Uri.parse(url).lastPathSegment }.getOrNull()
         initStartedAtMs = SystemClock.elapsedRealtime()
         startupTrace("init_start")
 
         // The display switch runs while the player is built and prepared; only play() waits for it.
         afrJob = lifecycleScope.launch {
-            runFrameRateMatch(url = url, filename = filename, settings = settings)
+            runFrameRateMatch(url = url, filename = filename, settings = settings, afrMode = afrMode)
         }
 
         val built = runCatching { buildPlayer(url = url, filename = filename, settings = settings) }
@@ -312,9 +333,19 @@ class PlayUrlBenchmarkActivity : AppCompatActivity() {
 
     /**
      * Frame Rate Matching On start: the stream's rate probed the way the player screen's AFR
-     * preflight probes it (OkHttp head read, the first stage), then the display switched.
+     * preflight probes it (OkHttp head read, the first stage), then the display switched. The
+     * AFR-off arm returns here without probing or switching.
      */
-    private suspend fun runFrameRateMatch(url: String, filename: String?, settings: PlayerSettings) {
+    private suspend fun runFrameRateMatch(
+        url: String,
+        filename: String?,
+        settings: PlayerSettings,
+        afrMode: FrameRateMatchingMode
+    ) {
+        if (afrMode == FrameRateMatchingMode.OFF) {
+            startupTrace("afr_off")
+            return
+        }
         val detection = withContext(Dispatchers.IO) {
             val job = coroutineContext[Job]
             runCatching {
@@ -499,6 +530,7 @@ class PlayUrlBenchmarkActivity : AppCompatActivity() {
         const val TRACE_TAG = "StartupTrace"
         const val EXTRA_URL = "url"
         const val EXTRA_TITLE = "title"
+        const val EXTRA_AFR = "afr"
         const val SETTINGS_TIMEOUT_MS = 5_000L
     }
 }
