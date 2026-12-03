@@ -6,11 +6,11 @@ import android.util.Log
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
-import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import java.nio.ByteBuffer
 
 /**
  * Audio sink wrapper that forces a decode-to-PCM path when:
@@ -33,6 +33,12 @@ internal class PlaybackSpeedAwareAudioSink(
      */
     private val reducedStartThresholdFrames: Int = 0
 ) : ForwardingAudioSink(sink) {
+
+    /**
+     * The wrapped sink. ForwardingAudioSink keeps its delegate private and exposes no getter, so the
+     * DIRECT start-threshold hook below keeps its own reference to reach DefaultAudioSink.
+     */
+    private val wrappedSink: AudioSink = sink
 
     // Set when the sink is built with forcePcm (error recovery). Don't clear on speed reset.
     private val startedWithForcedPcm: Boolean = initialForcePcm
@@ -94,8 +100,11 @@ internal class PlaybackSpeedAwareAudioSink(
         super.configure(inputFormat, specifiedBufferSize, outputChannels)
     }
 
-    override fun handleBuffer(buffer: DecoderInputBuffer, presentationTimeUs: Long): Boolean {
-        val consumed = super.handleBuffer(buffer, presentationTimeUs)
+    // media3 1.8.0 (the vendored exoplayer AAR) takes the raw buffer plus the write flags here;
+    // newer media3 passes a DecoderInputBuffer instead. Same hook point either way: once the
+    // wrapped sink has handled a buffer, its AudioTrack exists.
+    override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, flags: Int): Boolean {
+        val consumed = super.handleBuffer(buffer, presentationTimeUs, flags)
         maybeApplyReducedStartThreshold()
         return consumed
     }
@@ -113,7 +122,7 @@ internal class PlaybackSpeedAwareAudioSink(
         // Only the DIRECT path has the cold-start fill; PCM playback is untouched.
         if (!isEncodedPassthroughCandidate(format) || shouldRejectDirectPlayback(format)) return
         try {
-            val defaultSink = sink as? DefaultAudioSink ?: return
+            val defaultSink = wrappedSink as? DefaultAudioSink ?: return
             val field = cachedAudioTrackField
                 ?: DefaultAudioSink::class.java.getDeclaredField("audioTrack")
                     .apply { isAccessible = true }
