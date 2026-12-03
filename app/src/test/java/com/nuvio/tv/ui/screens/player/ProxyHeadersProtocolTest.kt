@@ -23,10 +23,12 @@ class ProxyHeadersProtocolTest {
     }
 
     @Test
-    fun `clients with proxy headers stay on http 1_1 and add exactly one retry interceptor`() {
+    fun `clients with proxy headers stay on http 1_1 in the 1 1 1 base`() {
+        // 1.1.1's createHttpClient differs from 1.2.0: it adds the proxyHeaders network interceptor
+        // but never a 403 retry interceptor (that client only comes from withHttp2On403Fallback).
         val client = PlayerPlaybackNetworking.createHttpClient(mapOf("Referer" to "https://example.com/"))
         assertEquals(listOf(Protocol.HTTP_1_1), client.protocols)
-        assertEquals(baseInterceptors + 1, client.interceptors.size)
+        assertEquals(baseInterceptors, client.interceptors.size)
     }
 
     @Test
