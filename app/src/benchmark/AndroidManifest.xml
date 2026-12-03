@@ -2,8 +2,7 @@
 <!--
   Benchmark (com.nuvio.tv.debug) build only: the floor test's bare arm. Nothing here is compiled
   into a release/family build, so production behaviour is unchanged.
-
-    am start -n com.nuvio.tv.debug/com.nuvio.tv.perf.PlayUrlBenchmarkActivity --es url <URL> [--es title <title>]
+    am start -n com.nuvio.tv.debug/com.nuvio.tv.perf.PlayUrlBenchmarkActivity (-e url URL) (-e title TITLE)
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
