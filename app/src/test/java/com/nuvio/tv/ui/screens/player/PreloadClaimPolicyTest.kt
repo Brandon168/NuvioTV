@@ -61,7 +61,7 @@ class PreloadClaimPolicyTest {
             PreloadClaimPolicy.waitMs(readyNow = false, released = false, inFlightMs = 9_000L)
         )
         assertEquals(
-            PreloadClaimPolicy.MAX_WAIT_MS,
+            PreloadClaimPolicy.MAX_WAIT_MS - 1L,
             PreloadClaimPolicy.waitMs(readyNow = false, released = false, inFlightMs = 1L)
         )
     }
