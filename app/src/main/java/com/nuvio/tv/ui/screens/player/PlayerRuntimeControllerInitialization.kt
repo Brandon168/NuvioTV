@@ -2300,10 +2300,23 @@ private class SubtitleOffsetRenderersFactory(
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioProcessors(arrayOf(gainAudioProcessor, nightModeAudioProcessor))
         val baseAudioSink = builder.build()
+        // DIRECT start-threshold experiment (c5544d31ba): start passthrough playback on ~5.5 s of
+        // audio instead of a full buffer. On by default as upstream ships it; 0 disables, any other
+        // value overrides, both via `settings put global nuvio_reduced_start_threshold <frames>`.
+        val reducedStartThresholdFrames = runCatching {
+            android.provider.Settings.Global.getString(
+                context.contentResolver,
+                "nuvio_reduced_start_threshold"
+            )
+        }.getOrNull()?.trim()?.toIntOrNull() ?: 262144  // ~5.5 s at 48 kHz
+        if (reducedStartThresholdFrames > 0) {
+            Log.w(PlayerRuntimeController.TAG, "STHRESH: DIRECT start threshold -> $reducedStartThresholdFrames frames")
+        }
         val playbackSpeedAwareAudioSink = PlaybackSpeedAwareAudioSink(
             sink = baseAudioSink,
             initialForcePcm = initialForcePcm,
-            forcePcmForBluetooth = bluetoothForcePcm
+            forcePcmForBluetooth = bluetoothForcePcm,
+            reducedStartThresholdFrames = reducedStartThresholdFrames
         )
         playbackSpeedAwareAudioSink.setInitialPlaybackSpeed(playbackSpeedProvider())
         onPlaybackSpeedAwareAudioSinkCreated(playbackSpeedAwareAudioSink)
