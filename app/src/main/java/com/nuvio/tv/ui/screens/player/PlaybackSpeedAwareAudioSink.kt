@@ -1,10 +1,15 @@
 package com.nuvio.tv.ui.screens.player
 
+import android.media.AudioTrack
+import android.os.Build
+import android.util.Log
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 
 /**
@@ -18,11 +23,22 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 internal class PlaybackSpeedAwareAudioSink(
     sink: AudioSink,
     initialForcePcm: Boolean = false,
-    forcePcmForBluetooth: Boolean = false
+    forcePcmForBluetooth: Boolean = false,
+    /**
+     * DIRECT (passthrough) start-threshold experiment, ported from Cxsmo-ai/NuvioTV-Custom
+     * c5544d31ba: when > 0, set this as the start threshold of the passthrough AudioTrack on its
+     * first buffer, so the head can start before the full buffer fills. The buffer itself is
+     * unchanged, so underrun headroom stays the same. 0 = fully inert (the default for callers
+     * that do not opt in).
+     */
+    private val reducedStartThresholdFrames: Int = 0
 ) : ForwardingAudioSink(sink) {
 
     // Set when the sink is built with forcePcm (error recovery). Don't clear on speed reset.
     private val startedWithForcedPcm: Boolean = initialForcePcm
+
+    // One start-threshold application per (re)created AudioTrack; reset in configure().
+    private var startThresholdAppliedThisTrack: Boolean = false
 
     @Volatile
     private var playbackSpeed: Float = 1f
@@ -72,9 +88,47 @@ internal class PlaybackSpeedAwareAudioSink(
     }
 
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+        startThresholdAppliedThisTrack = false
         currentInputFormat = inputFormat
         markPcmFallbackIfNeeded(inputFormat, playbackSpeed)
         super.configure(inputFormat, specifiedBufferSize, outputChannels)
+    }
+
+    override fun handleBuffer(buffer: DecoderInputBuffer, presentationTimeUs: Long): Boolean {
+        val consumed = super.handleBuffer(buffer, presentationTimeUs)
+        maybeApplyReducedStartThreshold()
+        return consumed
+    }
+
+    /**
+     * Cxsmo-ai/NuvioTV-Custom c5544d31ba: lower the passthrough AudioTrack's start threshold once
+     * per track, after Media3 has created it, so playback begins on a short head instead of
+     * waiting for the whole buffer. Guarded everywhere: any failure disables the attempt for this
+     * track and never disturbs playback.
+     */
+    private fun maybeApplyReducedStartThreshold() {
+        if (reducedStartThresholdFrames <= 0 || startThresholdAppliedThisTrack) return
+        if (Build.VERSION.SDK_INT < 31) return
+        val format = currentInputFormat ?: return
+        // Only the DIRECT path has the cold-start fill; PCM playback is untouched.
+        if (!isEncodedPassthroughCandidate(format) || shouldRejectDirectPlayback(format)) return
+        try {
+            val defaultSink = sink as? DefaultAudioSink ?: return
+            val field = cachedAudioTrackField
+                ?: DefaultAudioSink::class.java.getDeclaredField("audioTrack")
+                    .apply { isAccessible = true }
+                    .also { cachedAudioTrackField = it }
+            val track = field.get(defaultSink) as? AudioTrack ?: return
+            val bufferFrames = track.bufferSizeInFrames
+            if (bufferFrames <= 0) return
+            val target = reducedStartThresholdFrames.coerceIn(1, (bufferFrames - 1).coerceAtLeast(1))
+            val ret = track.setStartThresholdInFrames(target)
+            Log.w(TAG, "STHRESH_TRACE applied req=$reducedStartThresholdFrames target=$target ret=$ret buf=$bufferFrames")
+            startThresholdAppliedThisTrack = true
+        } catch (t: Throwable) {
+            Log.w(TAG, "STHRESH_TRACE apply failed: ${t.message}")
+            startThresholdAppliedThisTrack = true
+        }
     }
 
     override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
@@ -177,5 +231,13 @@ internal class PlaybackSpeedAwareAudioSink(
                 codecs.contains("dtshd", ignoreCase = true)
         }
         return false
+    }
+
+    private companion object {
+        private const val TAG = "PlaybackSpeedAwareSink"
+
+        /** DefaultAudioSink.audioTrack, looked up once; null until the first successful lookup. */
+        @Volatile
+        private var cachedAudioTrackField: java.lang.reflect.Field? = null
     }
 }
