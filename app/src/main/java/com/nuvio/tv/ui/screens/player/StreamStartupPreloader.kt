@@ -38,6 +38,13 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
     }
 
     private val ready = CountDownLatch(1)
+    /** When this preload's work started; 0 until it runs. */
+    @Volatile var beganAt = 0L
+    /** True once the start's bytes are held (or the preload gave up holding them). */
+    val readyNow: Boolean get() = ready.count == 0L
+    /** How long this preload has been working, for the wait a claimed player read is allowed. */
+    val inFlightMs: Long
+        get() = if (beganAt <= 0L) 0L else (SystemClock.elapsedRealtime() - beganAt).coerceAtLeast(0L)
     @Volatile var ranges: List<Range> = emptyList()
     @Volatile var totalLength: Long = C.LENGTH_UNSET.toLong()
     @Volatile var resolvedUri: Uri? = null
@@ -203,6 +210,7 @@ internal object StreamStartupPreloader {
         probeFrameRate: Boolean
     ) {
         val startedAt = SystemClock.elapsedRealtime()
+        preload.beganAt = startedAt
         val factory = PlayerPlaybackNetworking.createDataSourceFactory(context, headers)
         val uri = Uri.parse(url)
         val ranges = ArrayList<StreamStartupPreload.Range>(3)
@@ -437,7 +445,16 @@ internal class PreloadedStartDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         val hit = if (dataSpec.uri.toString() == preload.url) {
-            preload.rangeFor(dataSpec.position, StreamStartupPreloader.PLAYER_WAIT_MS)
+            // A preload still working keeps the resolve it already paid; see PreloadClaimPolicy.
+            val waitMs = PreloadClaimPolicy.waitMs(preload.readyNow, preload.released, preload.inFlightMs)
+            if (waitMs > PreloadClaimPolicy.BASE_WAIT_MS) {
+                Log.i(
+                    PRELOAD_TAG,
+                    "player open waits ${waitMs}ms for the in-flight preload " +
+                        "(${preload.inFlightMs}ms in, ${preload.owner})"
+                )
+            }
+            preload.rangeFor(dataSpec.position, waitMs)
         } else {
             null
         }
