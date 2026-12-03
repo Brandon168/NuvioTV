@@ -60,6 +60,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import kotlin.math.ceil
 
@@ -144,10 +145,23 @@ class PlayUrlBenchmarkActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            val settings = runCatching { playerSettingsDataStore.playerSettings.first() }
-                .onFailure { Log.w(TAG, "PlayUrl: player settings unreadable (${it.javaClass.simpleName}); using defaults") }
-                .getOrDefault(PlayerSettings())
+            // A benchmark run must not hang on a settings store that never emits: fall back to the
+            // defaults (what a fresh install plays with) after a short wait.
+            val settings = withTimeoutOrNull(SETTINGS_TIMEOUT_MS) {
+                runCatching { playerSettingsDataStore.playerSettings.first() }.getOrNull()
+            } ?: PlayerSettings().also {
+                Log.w(TAG, "PlayUrl: player settings not read within ${SETTINGS_TIMEOUT_MS}ms; using defaults")
+            }
             if (released) return@launch
+            Log.i(
+                TAG,
+                "PlayUrl settings: engine=${settings.internalPlayerEngine} audio=${
+                    settings.preferredAudioLanguage
+                }/secondary=${settings.secondaryPreferredAudioLanguage ?: "-"} decoderPriority=${
+                    settings.decoderPriority
+                } libass=${settings.useLibass} forcedSubs=${settings.subtitleStyle.useForcedSubtitles} " +
+                    "buffer=${settings.bufferEngineEnabled} parallel=${settings.parallelNetworkEnabled} dv=${settings.dv7HandlingMode}"
+            )
             // On start/stop, the family.8 Main profile's value. A fresh benchmark install defaults
             // to Off, so it is pinned here rather than read, and logged so a run can be told apart.
             Log.i(TAG, "PlayUrl afr mode=${FrameRateMatchingMode.START_STOP} (pinned) settings=${settings.frameRateMatchingMode}")
@@ -485,5 +499,6 @@ class PlayUrlBenchmarkActivity : AppCompatActivity() {
         const val TRACE_TAG = "StartupTrace"
         const val EXTRA_URL = "url"
         const val EXTRA_TITLE = "title"
+        const val SETTINGS_TIMEOUT_MS = 5_000L
     }
 }
