@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Benchmark (com.nuvio.tv.debug) build only: the floor test's bare arm. Nothing here is compiled
+  into a release/family build, so production behaviour is unchanged.
+
+    am start -n com.nuvio.tv.debug/com.nuvio.tv.perf.PlayUrlBenchmarkActivity --es url <URL> [--es title <title>]
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+
+        <activity
+            android:name=".perf.PlayUrlBenchmarkActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|layoutDirection|fontScale|locale"
+            android:theme="@style/Theme.MyApplication"
+            android:label="PlayUrl benchmark" />
+
+    </application>
+
+</manifest>
