@@ -17,15 +17,15 @@ import android.view.Window
 import androidx.annotation.RequiresApi
 import com.nuvio.tv.BuildConfig
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
 
 /**
- * App-health reporter for sevd's ingest (LAN only). Off unless it has a key: [BuildConfig.APP_HEALTH_KEY]
+ * App-health reporter for sevd's ingest over HTTPS. Off unless it has a key: [BuildConfig.APP_HEALTH_KEY]
  * (empty in every committed build), else one set per device over adb ([AppHealthKeyReceiver], kept in
  * the "app_health" prefs). With no key, [install] returns before starting a thread, writing or sending.
  *
@@ -35,7 +35,7 @@ import java.util.concurrent.TimeUnit
  */
 object AppHealthReporter {
     private const val TAG = "AppHealth"
-    private const val INGEST_URL = "http://192.168.2.65:8838/v1/app-health/ingest"
+    private const val INGEST_URL = "https://app-health.7ven.org:8843/v1/app-health/ingest"
     private const val TIMEOUT_MS = 5_000
     private const val LAUNCH_DELAY_SECONDS = 15L
     private const val QUEUE_FILE = "app-health-queue.txt"
@@ -302,10 +302,11 @@ object AppHealthReporter {
     private fun post(body: String): Int {
         val key = key
         if (key.isEmpty()) return -1
-        var conn: HttpURLConnection? = null
+        var conn: HttpsURLConnection? = null
         return try {
             val bytes = body.toByteArray(Charsets.UTF_8)
-            conn = (URL(INGEST_URL).openConnection() as HttpURLConnection).apply {
+            // Keep Android's default certificate and hostname verification for the bearer.
+            conn = (URL(INGEST_URL).openConnection() as HttpsURLConnection).apply {
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS
                 requestMethod = "POST"
