@@ -13,8 +13,10 @@ import com.nuvio.tv.data.mediaserver.messageRes
 import com.nuvio.tv.data.mediaserver.serverFailure
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.data.remote.api.AddonApi
+import com.nuvio.tv.data.remote.dto.CatalogResponseDto
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.ContentType
+import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.repository.CatalogRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -72,6 +74,9 @@ class CatalogRepositoryImpl(
         private const val PREFETCH_TTL_MS = 30_000L
         private const val IN_FLIGHT_PREFETCH_MAX_AGE_MS = PREFETCH_TTL_MS * 2L
         private const val MAX_PREFETCH_CONCURRENCY = 3
+
+        /** A search puts `search=<query>` in the path (`/catalog/<type>/<id>/search=<q>.json`) or in the query. */
+        private val SEARCH_URL = Regex("[/?&]search=")
     }
 
     private class PrefetchedCatalogEntry(
@@ -322,22 +327,33 @@ class CatalogRepositoryImpl(
             "Fetching catalog addonId=$addonId addonName=$addonName type=$type catalogId=$catalogId skip=$skip skipStep=$skipStep supportsSkip=$supportsSkip url=$url"
         )
 
-        return when (val result = safeApiCall(context) { api.getCatalog(url) }) {
+        val isSearch = SEARCH_URL.containsMatchIn(url)
+        return when (val result = fetchCatalog(url, isSearch)) {
             is NetworkResult.Success -> {
-                val rawItemCount = result.data.metas.size
-                val posterPattern = layoutPreferenceDataStore.customPosterUrlPattern
-                    .let { flow -> flow.first() }
-                val enabledScreens = layoutPreferenceDataStore.customPosterEnabledScreens.first()
-
-                val items = result.data.metas
-                    .mapNotNull { it?.toDomainOrNull(type, addonBaseUrl) }
-                    .distinctBy { it.id }
-                    .withCustomPosterUrls(
-                        com.nuvio.tv.core.poster.patternForScreen(posterPattern, posterScreen, enabledScreens)
+                var response = result.data
+                var items = mapMetas(response, type, addonBaseUrl, posterScreen)
+                if (isSearch && items.isEmpty()) {
+                    // "No Results" is shown for an empty search, so ask the origin once more before showing it.
+                    Log.w(
+                        TAG,
+                        "Search came back empty addonId=$addonId catalogId=$catalogId rawItemCount=${response.metas.size}, retrying once"
                     )
+                    when (val retry = fetchCatalog(url, isSearch = true)) {
+                        is NetworkResult.Success -> {
+                            response = retry.data
+                            items = mapMetas(response, type, addonBaseUrl, posterScreen)
+                        }
+                        is NetworkResult.Error -> Log.w(
+                            TAG,
+                            "Search retry failed addonId=$addonId catalogId=$catalogId code=${retry.code} message=${retry.message}, keeping the empty result"
+                        )
+                        NetworkResult.Loading -> { /* Not produced by a network call */ }
+                    }
+                }
+                val rawItemCount = response.metas.size
                 Log.d(
                     TAG,
-                    "Catalog fetch success addonId=$addonId type=$type catalogId=$catalogId items=${items.size}"
+                    "Catalog fetch success addonId=$addonId type=$type catalogId=$catalogId rawItemCount=$rawItemCount items=${items.size}"
                 )
 
                 val catalogRow = CatalogRow(
@@ -368,6 +384,28 @@ class CatalogRepositoryImpl(
             }
             NetworkResult.Loading -> NetworkResult.Loading
         }
+    }
+
+    /** Search requests skip the OkHttp cache (see AddonApi.getSearchCatalog); home catalogs stay cached. */
+    private suspend fun fetchCatalog(url: String, isSearch: Boolean): NetworkResult<CatalogResponseDto> =
+        safeApiCall(context) { if (isSearch) api.getSearchCatalog(url) else api.getCatalog(url) }
+
+    private suspend fun mapMetas(
+        response: CatalogResponseDto,
+        type: String,
+        addonBaseUrl: String,
+        posterScreen: com.nuvio.tv.core.poster.CustomPosterScreen
+    ): List<MetaPreview> {
+        val posterPattern = layoutPreferenceDataStore.customPosterUrlPattern
+            .let { flow -> flow.first() }
+        val enabledScreens = layoutPreferenceDataStore.customPosterEnabledScreens.first()
+
+        return response.metas
+            .mapNotNull { it?.toDomainOrNull(type, addonBaseUrl) }
+            .distinctBy { it.id }
+            .withCustomPosterUrls(
+                com.nuvio.tv.core.poster.patternForScreen(posterPattern, posterScreen, enabledScreens)
+            )
     }
 
     private fun buildCatalogUrl(
