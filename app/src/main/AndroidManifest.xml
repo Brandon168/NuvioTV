@@ -61,7 +61,9 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- DUMP: only the adb shell or the system may set the app-health key (family/app-health-key.sh). -->
+        <!-- Senders holding android.permission.DUMP can replace or clear the app-health key.
+             On AOSP this includes the adb shell, the system, eligible privileged apps, and
+             apps explicitly granted DUMP as a development permission. -->
         <receiver
             android:name=".core.diagnostics.AppHealthKeyReceiver"
             android:exported="true"
