@@ -179,6 +179,10 @@ android {
         // In-app updater (GitHub Releases)
         buildConfigField("String", "GITHUB_OWNER", "\"Brandon168\"")
         buildConfigField("String", "GITHUB_REPO", "\"NuvioTV\"")
+
+        // App-health reporter (sevd ingest, LAN). Empty in every committed build, so the reporter
+        // sends and reads nothing; release APKs are public, so no key is ever read from a secret here.
+        buildConfigField("String", "APP_HEALTH_KEY", "\"\"")
     }
 
     flavorDimensions += "distribution"
