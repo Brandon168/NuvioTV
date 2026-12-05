@@ -84,8 +84,8 @@ object AppHealthReporter {
 
     /**
      * Stores (64 hex) or clears ("") the device key; a stored key starts the reporter now if it is
-     * not running, a cleared one stops its sends (the threads end with the process). False if the
-     * write failed. A key built into the APK still wins at the next launch.
+     * not running, a cleared one stops sends and crash writes if there is no key built into the APK
+     * (the threads end with the process). False if the write failed.
      */
     fun setKey(app: Application, newKey: String): Boolean {
         val stored = try {
@@ -97,7 +97,11 @@ object AppHealthReporter {
         }
         if (!stored) return false
         val effective = resolveKey(app)
-        if (installed) key = effective else install(app, effective)
+        if (installed) {
+            synchronized(lock) { key = effective }
+        } else {
+            install(app, effective)
+        }
         return true
     }
 
@@ -159,6 +163,7 @@ object AppHealthReporter {
         val where = AppHealthPayload.whereTag(throwable.stackTrace)
         val now = nowSeconds()
         synchronized(lock) {
+            if (key.isEmpty()) return
             val markFile = File(appContext.filesDir, CRASH_MARK_FILE)
             val lastMark = if (markFile.exists()) markFile.readText() else null
             if (!AppHealthPayload.shouldRecordCrash(lastMark, exc, where, now)) return
