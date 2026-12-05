@@ -61,6 +61,16 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- DUMP: only the adb shell or the system may set the app-health key (family/app-health-key.sh). -->
+        <receiver
+            android:name=".core.diagnostics.AppHealthKeyReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.nuvio.tv.action.SET_APP_HEALTH_KEY" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".core.sync.androidtv.TvChannelBootReceiver"
             android:exported="true">

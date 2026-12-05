@@ -88,8 +88,9 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         MemoryBudget.init(this)
         super.onCreate()
         SentryInitializer.start(this, sentrySettingsDataStore)
-        // Off (returns at once) while BuildConfig.APP_HEALTH_KEY is empty, as in every committed build.
-        AppHealthReporter.install(this)
+        // Off (returns at once) with no key: BuildConfig.APP_HEALTH_KEY is empty in every committed
+        // build, and a device key exists only once set over adb (family/app-health-key.sh).
+        AppHealthReporter.install(this, AppHealthReporter.resolveKey(this))
         PluginRuntimeHooks.onApplicationCreate(this)
         androidTvChannelSyncService.start()
         serverUserStateProjection.start()
