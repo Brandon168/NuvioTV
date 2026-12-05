@@ -29,6 +29,7 @@ import coil3.request.allowRgb565
 import coil3.bitmapFactoryMaxParallelism
 
 import okio.Path.Companion.toOkioPath
+import com.nuvio.tv.core.diagnostics.AppHealthReporter
 import com.nuvio.tv.core.diagnostics.SentryInitializer
 import com.nuvio.tv.core.image.StaleWhileRevalidateCacheStrategy
 import com.nuvio.tv.core.runtime.PluginRuntimeHooks
@@ -134,6 +135,8 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
         SentryInitializer.start(this, sentrySettingsDataStore)
+        // Off (returns at once) while BuildConfig.APP_HEALTH_KEY is empty, as in every committed build.
+        AppHealthReporter.install(this)
         PluginRuntimeHooks.onApplicationCreate(this)
         // Load locale synchronously so it's available before Activity.attachBaseContext.
         // SharedPreferences reads are fast (cached in memory after first access).
