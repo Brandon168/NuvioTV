@@ -225,7 +225,12 @@ object AppHealthReporter {
             val (event, fields) = when (info.reason) {
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> "native-crash" to mapOf<String, Any>("status" to info.status.toLong())
                 ApplicationExitInfo.REASON_ANR -> "anr" to emptyMap<String, Any>()
-                ApplicationExitInfo.REASON_LOW_MEMORY -> "low-memory-kill" to emptyMap<String, Any>()
+                ApplicationExitInfo.REASON_LOW_MEMORY ->
+                    if (AppHealthPayload.isUserFacingLowMemoryKill(info.importance)) {
+                        "low-memory-kill" to emptyMap<String, Any>()
+                    } else {
+                        continue
+                    }
                 else -> continue
             }
             AppHealthPayload.body(
