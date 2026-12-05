@@ -18,7 +18,6 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -26,7 +25,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
-import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import retrofit2.Response
@@ -61,12 +61,14 @@ class HomeEnrichmentRepositoryBoundaryTest {
 
     @Test
     fun `a real repository transport failure is retried and then resolves`() = runBlocking {
-        val metaCalls = AtomicInteger()
+        val transportFailures = AtomicInteger()
         val reachable = AtomicBoolean(false)
         val api = mockk<AddonApi>()
         coEvery { api.getMeta(any()) } coAnswers {
-            metaCalls.incrementAndGet()
-            if (!reachable.get()) throw IOException("offline")
+            if (!reachable.get()) {
+                transportFailures.incrementAndGet()
+                throw IOException("offline")
+            }
             Response.success(
                 MetaResponseDto(meta = MetaDto(id = itemId, type = "series", name = "Test Meta"))
             )
@@ -74,33 +76,41 @@ class HomeEnrichmentRepositoryBoundaryTest {
         val viewModel = newViewModel(realRepository(api))
         viewModel.seedCatalog(item(itemId))
 
-        viewModel.onItemFocusPipeline(item(itemId))
-        awaitAtLeast(metaCalls, 1)
+        // The first lookup runs while the addon is offline. Settling waits for that focus to finish,
+        // so the failure has happened before the assertions below read anything.
+        focusAndSettle(viewModel, item(itemId))
+        assertTrue(
+            "the first lookup should have reached the addon and failed",
+            transportFailures.get() >= 1
+        )
+        assertFalse(
+            "a failed lookup must not mark the item as prefetched",
+            itemId in viewModel.prefetchedExternalMetaIds
+        )
 
+        // The addon comes back. Focus has to move away and back, which is what a remote does.
         reachable.set(true)
         focusAndSettle(viewModel, item(otherId))
         focusAndSettle(viewModel, item(itemId))
 
         // The failed lookup came back as a codeless Error, so the item was never marked prefetched
         // and the focus gate let it through again.
-        awaitAtLeast(metaCalls, 2)
-        assertEquals(
+        assertTrue(
             "the resolved item should now be cached",
-            true,
             itemId in viewModel.prefetchedExternalMetaIds
         )
     }
 
+    /**
+     * Focuses the item and waits for the focus job it launched. That job debounces for 220ms on
+     * Dispatchers.IO, which a test dispatcher cannot advance, so a fixed sleep was only a guess at
+     * how long the fetch takes, and the assertions could read state before the fetch recorded its
+     * result. Joining the job waits for the work itself: a slow run takes longer, and the outcome
+     * no longer depends on the clock.
+     */
     private suspend fun focusAndSettle(viewModel: HomeViewModel, item: MetaPreview) {
         viewModel.onItemFocusPipeline(item)
-        delay(HomeViewModel.EXTERNAL_META_PREFETCH_FOCUS_DEBOUNCE_MS + 400)
-    }
-
-    private suspend fun awaitAtLeast(counter: AtomicInteger, expected: Int) {
-        val reached = runCatching {
-            withTimeout(5_000) { while (counter.get() < expected) delay(25) }
-        }.isSuccess
-        assertEquals("expected at least $expected meta requests", true, reached)
+        withTimeout(10_000) { viewModel.tmdbEnrichFocusJob?.join() }
     }
 
     private fun realRepository(api: AddonApi): MetaRepositoryImpl {
