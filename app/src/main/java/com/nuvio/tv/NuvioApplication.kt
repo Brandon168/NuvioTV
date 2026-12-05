@@ -135,8 +135,9 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
         SentryInitializer.start(this, sentrySettingsDataStore)
-        // Off (returns at once) while BuildConfig.APP_HEALTH_KEY is empty, as in every committed build.
-        AppHealthReporter.install(this)
+        // Off (returns at once) with no key: BuildConfig.APP_HEALTH_KEY is empty in every committed
+        // build, and a device key exists only once set over adb (family/app-health-key.sh).
+        AppHealthReporter.install(this, AppHealthReporter.resolveKey(this))
         PluginRuntimeHooks.onApplicationCreate(this)
         // Load locale synchronously so it's available before Activity.attachBaseContext.
         // SharedPreferences reads are fast (cached in memory after first access).
