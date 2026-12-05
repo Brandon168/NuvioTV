@@ -592,9 +592,9 @@ fun SearchScreen(
                 backToFieldLatched = true
                 coroutineScope.launch {
                     listState.scrollToItem(0)
+                    // The field is read-only while the keyboard is away (SearchInputField), so this
+                    // focus request does not reopen the keyboard.
                     runCatching { searchFocusRequester.requestFocus() }
-                    // The focus request can start an input session and show the keyboard.
-                    keyboardController?.hide()
                 }
             }
         }
@@ -1317,9 +1317,24 @@ private fun SearchInputField(
             Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
         }
 
+        // Away from the field the keyboard stays closed. Compose starts an input session on focus, and the
+        // IME opens with it, only while the field is editable; a read-only field keeps the keyboard shut
+        // when focus comes back. OK makes the field editable again and opens the keyboard once the session
+        // has started (two frames later).
+        var keyboardHeld by remember { mutableStateOf(false) }
+        var keyboardOpenPending by remember { mutableStateOf(false) }
+        var fieldHadFocus by remember { mutableStateOf(false) }
+        LaunchedEffect(keyboardOpenPending) {
+            if (keyboardOpenPending) {
+                repeat(2) { withFrameNanos { } }
+                keyboardController?.show()
+                keyboardOpenPending = false
+            }
+        }
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChanged,
+            readOnly = keyboardHeld,
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(searchFocusRequester)
@@ -1328,6 +1343,9 @@ private fun SearchInputField(
                 }
                 .onFocusChanged { focusState ->
                     onSearchFieldFocusChanged(focusState.isFocused)
+                    // Compose also reports "not focused" when the field is first composed: only leaving counts.
+                    if (focusState.isFocused) fieldHadFocus = true
+                    else if (fieldHadFocus) keyboardHeld = true
                 }
                 .onPreviewKeyEvent { keyEvent ->
                     when (keyEvent.nativeKeyEvent.keyCode) {
@@ -1347,6 +1365,19 @@ private fun SearchInputField(
                                 }
                                 return@onPreviewKeyEvent true
                             }
+                        }
+
+                        KeyEvent.KEYCODE_DPAD_CENTER -> {
+                            // With the keyboard open, the IME takes OK first, so this runs only when it is closed.
+                            if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                if (keyboardHeld) {
+                                    keyboardHeld = false
+                                    keyboardOpenPending = true
+                                } else {
+                                    keyboardController?.show()
+                                }
+                            }
+                            return@onPreviewKeyEvent true
                         }
 
                         else -> {
