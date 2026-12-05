@@ -25,8 +25,9 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * App-health reporter for sevd's ingest (LAN only). Off unless [BuildConfig.APP_HEALTH_KEY] is set:
- * with the empty key of every committed build, [install] returns before reading or sending anything.
+ * App-health reporter for sevd's ingest (LAN only). Off unless it has a key: [BuildConfig.APP_HEALTH_KEY]
+ * (empty in every committed build), else one set per device over adb ([AppHealthKeyReceiver], kept in
+ * the "app_health" prefs). With no key, [install] returns before starting a thread, writing or sending.
  *
  * Main thread: only registration (handler, lifecycle callbacks). All disk and network work runs on
  * one low-priority background thread; every entry point swallows its own failures, so the reporter
@@ -41,6 +42,7 @@ object AppHealthReporter {
     private const val CRASH_MARK_FILE = "app-health-crash.txt"
     private const val PREFS = "app_health"
     private const val PREF_LAST_EXIT_MS = "last_exit_ms"
+    private const val PREF_KEY = "key"
     private const val FIRST_RUN_LOOKBACK_MS = 24 * 60 * 60 * 1000L
     private const val COLD_LAUNCH_GAP_MS = 2_000L
 
@@ -48,7 +50,7 @@ object AppHealthReporter {
     @Volatile private var installed = false
     @Volatile private var holdUntilNextLaunch = false
     private lateinit var appContext: Context
-    private lateinit var key: String
+    @Volatile private var key: String = ""
     private lateinit var executor: ScheduledExecutorService
 
     // Frame-metrics state, touched only on frameHandler's thread.
@@ -68,6 +70,35 @@ object AppHealthReporter {
             onFrame(metrics.getMetric(FrameMetrics.TOTAL_DURATION))
         } catch (_: Throwable) {
         }
+    }
+
+    /** The key to run with: the build's, else the one stored on this device, else "" (off). */
+    fun resolveKey(context: Context): String = try {
+        AppHealthKey.choose(
+            BuildConfig.APP_HEALTH_KEY,
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_KEY, null),
+        )
+    } catch (_: Throwable) {
+        BuildConfig.APP_HEALTH_KEY
+    }
+
+    /**
+     * Stores (64 hex) or clears ("") the device key; a stored key starts the reporter now if it is
+     * not running, a cleared one stops its sends (the threads end with the process). False if the
+     * write failed. A key built into the APK still wins at the next launch.
+     */
+    fun setKey(app: Application, newKey: String): Boolean {
+        val stored = try {
+            val edit = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            if (newKey.isEmpty()) edit.remove(PREF_KEY) else edit.putString(PREF_KEY, newKey)
+            edit.commit()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!stored) return false
+        val effective = resolveKey(app)
+        if (installed) key = effective else install(app, effective)
+        return true
     }
 
     fun install(app: Application, key: String = BuildConfig.APP_HEALTH_KEY) {
@@ -175,6 +206,7 @@ object AppHealthReporter {
 
     private fun onLaunch() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+        if (key.isEmpty()) return
         if (Build.VERSION.SDK_INT >= 30) safely { scanExitReasons() }
         // A live probe that already failed this launch means the server or network is down: wait.
         if (!holdUntilNextLaunch) holdUntilNextLaunch = !flushQueue()
@@ -234,6 +266,7 @@ object AppHealthReporter {
 
     /** A probe seen while running: one send now; on 429/network error it waits in the queue for the next launch. */
     private fun report(event: String, fields: Map<String, Any>) {
+        if (key.isEmpty()) return
         val at = nowSeconds()
         try {
             executor.execute {
@@ -262,6 +295,8 @@ object AppHealthReporter {
 
     /** HTTP status, or -1 on a network error. Never logs the key. */
     private fun post(body: String): Int {
+        val key = key
+        if (key.isEmpty()) return -1
         var conn: HttpURLConnection? = null
         return try {
             val bytes = body.toByteArray(Charsets.UTF_8)
