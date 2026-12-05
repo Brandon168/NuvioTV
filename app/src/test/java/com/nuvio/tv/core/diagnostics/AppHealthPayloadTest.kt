@@ -166,4 +166,16 @@ class AppHealthPayloadTest {
         assertNull(w.check(1_260_000L, backgrounding = false))
         assertEquals(0L, w.frames)
     }
+
+    @Test
+    fun lowMemoryKillCountsOnlyWhenUserFacing() {
+        // foreground 100, foreground service 125, visible 200, perceptible 230
+        for (importance in listOf(1, 100, 125, 200, 230)) {
+            assertTrue("importance $importance", AppHealthPayload.isUserFacingLowMemoryKill(importance))
+        }
+        // unknown 0, just past perceptible, service 300, cached 400, gone 1000, nonsense
+        for (importance in listOf(0, 231, 300, 400, 1000, -1)) {
+            assertFalse("importance $importance", AppHealthPayload.isUserFacingLowMemoryKill(importance))
+        }
+    }
 }
