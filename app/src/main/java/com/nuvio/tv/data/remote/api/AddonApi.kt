@@ -7,6 +7,7 @@ import com.nuvio.tv.data.remote.dto.StreamResponseDto
 import com.nuvio.tv.data.remote.dto.SubtitleResponseDto
 import retrofit2.Response
 import retrofit2.http.GET
+import retrofit2.http.Headers
 import retrofit2.http.Url
 
 interface AddonApi {
@@ -16,6 +17,14 @@ interface AddonApi {
 
     @GET
     suspend fun getCatalog(@Url catalogUrl: String): Response<CatalogResponseDto>
+
+    /**
+     * Search results never touch the OkHttp cache: an addon's `max-age` on an empty search would
+     * keep "No Results" on screen for an hour (AI-1089). Home catalogs keep using [getCatalog].
+     */
+    @Headers("Cache-Control: no-store")
+    @GET
+    suspend fun getSearchCatalog(@Url catalogUrl: String): Response<CatalogResponseDto>
 
     @GET
     suspend fun getMeta(@Url metaUrl: String): Response<MetaResponseDto>
