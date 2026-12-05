@@ -13,6 +13,8 @@ component="$pkg/com.nuvio.tv.core.diagnostics.AppHealthKeyReceiver"
 
 [[ $pkg =~ ^[A-Za-z0-9_.]+$ ]] || { echo "bad package name" >&2; exit 2; }
 [[ -r $key_file ]] || { echo "cannot read key file $key_file" >&2; exit 2; }
+# Keep the key and any ADB output that echoes it out of Bash traces.
+set +x
 key=$(tr -d '[:space:]' < "$key_file")
 want=stored
 if [[ -z $key ]]; then
