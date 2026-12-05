@@ -112,6 +112,17 @@ object AppHealthPayload {
 
     const val SLOW_START_MS = 5_000L
 
+    /** ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE. */
+    const val IMPORTANCE_PERCEPTIBLE = 230
+
+    /**
+     * REASON_LOW_MEMORY also fires for routine cleanup of idle and cached processes. Only a kill
+     * while foreground, foreground service or perceptible (importance 1..230) is worth reporting;
+     * background service (300), cached (400) and unknown (0) are skipped. Same rule as adbkeep 1.6
+     * and tv-sidecar 1.2.
+     */
+    fun isUserFacingLowMemoryKill(importance: Int): Boolean = importance in 1..IMPORTANCE_PERCEPTIBLE
+
     enum class Outcome { SENT, DROP, KEEP }
 
     /** 204 stored; 400/401 dropped; 429, network error (code < 0) or anything else kept for the next launch. */
