@@ -169,10 +169,33 @@ released() { gh release list -R "$FORK" -L 100 --json tagName,isDraft --jq '.[] 
   grep -qE "^${1//./\\.}\+family\.[0-9]+$"; }
 
 check_latest_release() { # the release the updater sees must be <tag>+family.<n> with every APK
-  latest="$(gh api "repos/$FORK/releases/latest" --jq .tag_name)" || fail "could not read the fork's latest release"
-  [[ "$latest" =~ ^${tag//./\\.}\+family\.[0-9]+$ ]] || fail "fork latest release is '$latest', expected $tag+family.<n>"
-  local names asset
-  names="$(gh api "repos/$FORK/releases/latest" --jq '.assets[] | select(.size > 10000000) | .name')"
+  local endpoint names asset
+  if [[ "$tag" == *-* ]]; then
+    latest="$(gh api "repos/$FORK/releases?per_page=20" | python3 -I - "$tag" <<'PY'
+import json, re, sys
+prefix = re.escape(sys.argv[1]) + r'\+family\.(\d+)$'
+best = None
+for r in json.load(sys.stdin):
+    if r.get("draft"):
+        continue
+    t = r.get("tag_name") or ""
+    m = re.match(prefix, t)
+    if m:
+        rev = int(m.group(1))
+        if best is None or rev > best[0]:
+            best = (rev, t)
+if best is None:
+    raise SystemExit(1)
+print(best[1])
+PY
+)" || fail "could not find a non-draft fork release matching $tag+family.<n>"
+    endpoint="repos/$FORK/releases/tags/${latest//+/%2B}"
+  else
+    latest="$(gh api "repos/$FORK/releases/latest" --jq .tag_name)" || fail "could not read the fork's latest release"
+    [[ "$latest" =~ ^${tag//./\\.}\+family\.[0-9]+$ ]] || fail "fork latest release is '$latest', expected $tag+family.<n>"
+    endpoint="repos/$FORK/releases/latest"
+  fi
+  names="$(gh api "$endpoint" --jq '.assets[] | select(.size > 10000000) | .name')"
   for asset in "${ASSETS[@]}"; do
     grep -qxF "$asset" <<<"$names" || fail "release $latest is missing $asset"
   done
