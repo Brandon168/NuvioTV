@@ -110,13 +110,13 @@ jobs:
           python3 native/usenet/scripts/fetch_prebuilts.py
           python3 native/usenet/scripts/check_prebuilts.py
 
-      - name: Test updater and build release APKs
+      - name: Test updater, seek thumbnails, and build release APKs
         if: inputs.mode == 'release'
         env:
           REVISION: ${{ steps.version.outputs.revision }}
         run: >
           ./gradlew "-PfamilyRevision=${REVISION}"
-          :app:testFullReleaseUnitTest --tests 'com.nuvio.tv.updater.*'
+          :app:testFullReleaseUnitTest --tests 'com.nuvio.tv.updater.*' --tests 'com.nuvio.tv.ui.screens.player.SeekThumbnailControllerTest'
           :app:assembleFullRelease --stacktrace
 
       - name: Build benchmark APKs
@@ -210,6 +210,18 @@ jobs:
       - name: Publish release
         env:
           TAG: ${{ needs.build.outputs.tag }}
+          UPSTREAM: ${{ needs.build.outputs.upstream }}
         run: |
-          gh release create "${TAG}" -R "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --title "${TAG}" \
-            --notes-file notes.md --latest apks/*.apk
+          release_args=(
+            "${TAG}"
+            -R "${GITHUB_REPOSITORY}"
+            --target "${GITHUB_SHA}"
+            --title "${TAG}"
+            --notes-file notes.md
+          )
+          if [[ "${UPSTREAM}" == *-* ]]; then
+            release_args+=(--prerelease)
+          else
+            release_args+=(--latest)
+          fi
+          gh release create "${release_args[@]}" apks/*.apk
