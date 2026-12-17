@@ -133,11 +133,20 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
             settings.playerPreference == PlayerPreference.INTERNAL &&
             settings.internalPlayerEngine == InternalPlayerEngine.EXOPLAYER &&
             !settings.streamReuseLastLinkEnabled
+        val bingeGroup = if (settings.streamAutoPlayPreferBingeGroupForNextEpisode &&
+            settings.streamAutoPlayReuseBingeGroup
+        ) {
+            request.contentId?.let { bingeGroupCacheDataStore.get(it) }
+        } else {
+            null
+        }
         val search = streamRepository.getStreamsFromAllAddons(
             type = request.type,
             videoId = request.videoId,
             season = request.season,
-            episode = request.episode
+            episode = request.episode,
+            priorityBingeGroup = bingeGroup,
+            contentId = request.contentId
         )
         if (!preloadable) {
             // The search session outlives this collector; the first emission is enough to start it.
@@ -151,13 +160,6 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
         }
         val groups = lastSuccess ?: return
         val installedOrder = addonRepository.getInstalledAddons().first().enabledAddons().map { it.displayName }
-        val bingeGroup = if (settings.streamAutoPlayPreferBingeGroupForNextEpisode &&
-            settings.streamAutoPlayReuseBingeGroup
-        ) {
-            request.contentId?.let { bingeGroupCacheDataStore.get(it) }
-        } else {
-            null
-        }
         val streams = StreamAutoPlaySelector.orderAddonStreams(groups, installedOrder).flatMap { it.streams }
         val pick = StreamAutoPlaySelector.selectAutoPlayStream(
             streams = streams,
