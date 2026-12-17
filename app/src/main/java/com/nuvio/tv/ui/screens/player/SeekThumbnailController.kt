@@ -146,8 +146,8 @@ internal class SeekThumbnailController(
     private val fallbackBackendFactory: () -> SeekFrameBackend = { NextLibMediaInfoBackend() },
     private val debounceMs: Long = 110L,
     private val idleReleaseMs: Long = 25_000L,
-    private val openTimeoutMs: Long = 5_000L,
-    private val frameTimeoutMs: Long = 3_500L,
+    private val openTimeoutMs: Long = 6_000L,
+    private val frameTimeoutMs: Long = 4_500L,
     cacheCapacity: Int = SeekThumbnailPolicy.defaultCacheCapacity()
 ) {
     companion object {
@@ -167,6 +167,7 @@ internal class SeekThumbnailController(
     }
 
     private val sessionGeneration = AtomicLong(0L)
+    private val latestRequestedBucketMs = AtomicLong(Long.MIN_VALUE)
     private var activeSourceKey: String? = null
     private var activeSource: SeekThumbnailSource? = null
     private var streamUnsupported: Boolean = false
@@ -204,6 +205,7 @@ internal class SeekThumbnailController(
         val aspect = aspectFromStateOrSource(exactBitmap, source)
 
         if (exactBitmap != null) {
+            latestRequestedBucketMs.set(Long.MIN_VALUE)
             fetchJob?.cancel()
             _uiState.value = SeekThumbnailUiState(
                 positionMs = clampedPos,
@@ -226,6 +228,7 @@ internal class SeekThumbnailController(
         if (streamUnsupported) return
 
         val gen = sessionGeneration.get()
+        latestRequestedBucketMs.set(bucketMs)
         fetchJob?.cancel()
         fetchJob = scope.launch(Dispatchers.IO) {
             if (debounceMs > 0L) delay(debounceMs)
@@ -256,6 +259,7 @@ internal class SeekThumbnailController(
     }
 
     fun clearPreview() {
+        latestRequestedBucketMs.set(Long.MIN_VALUE)
         fetchJob?.cancel()
         fetchJob = null
         if (_uiState.value.positionMs != null || _uiState.value.isLoading) {
@@ -276,6 +280,7 @@ internal class SeekThumbnailController(
 
     fun release() {
         sessionGeneration.incrementAndGet()
+        latestRequestedBucketMs.set(Long.MIN_VALUE)
         idleReleaseJob?.cancel()
         idleReleaseJob = null
         fetchJob?.cancel()
@@ -290,6 +295,7 @@ internal class SeekThumbnailController(
 
     private fun resetForNewStream(sourceKey: String, source: SeekThumbnailSource) {
         sessionGeneration.incrementAndGet()
+        latestRequestedBucketMs.set(Long.MIN_VALUE)
         fetchJob?.cancel()
         fetchJob = null
         idleReleaseJob?.cancel()
@@ -321,6 +327,7 @@ internal class SeekThumbnailController(
         val timeout = if (activeBackendUrl == source.url) frameTimeoutMs else openTimeoutMs + frameTimeoutMs
         val future = exec.submit(Callable<Bitmap?> {
             if (sessionGeneration.get() != gen) return@Callable null
+            if (latestRequestedBucketMs.get() != bucketMs) return@Callable null
             decodeOnWorkerThread(source, bucketMs)
         })
         try {
