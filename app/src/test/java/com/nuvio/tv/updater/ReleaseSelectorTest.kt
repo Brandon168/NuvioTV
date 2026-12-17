@@ -60,6 +60,34 @@ class ReleaseSelectorTest {
         assertEquals(listOf("1.1.0"), selected.map { it.tagName })
     }
 
+    @Test
+    fun `update channel follows installed track unless manually set`() {
+        assertEquals(
+            UpdateChannel.BETA,
+            UpdateChannel.resolve(
+                stored = UpdateChannel.STABLE,
+                manual = false,
+                versionName = "1.2.0-beta.7+family.1"
+            )
+        )
+        assertEquals(
+            UpdateChannel.STABLE,
+            UpdateChannel.resolve(
+                stored = UpdateChannel.BETA,
+                manual = false,
+                versionName = "1.2.0+family.1"
+            )
+        )
+        assertEquals(
+            UpdateChannel.STABLE,
+            UpdateChannel.resolve(
+                stored = UpdateChannel.STABLE,
+                manual = true,
+                versionName = "1.2.0-beta.7+family.1"
+            )
+        )
+    }
+
     private fun release(
         tag: String,
         name: String = tag,
