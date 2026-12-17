@@ -272,6 +272,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setChapterTitleEnabled(enabled)
     }
 
+    suspend fun setSeekThumbnailsEnabled(enabled: Boolean) {
+        playerSettingsDataStore.setSeekThumbnailsEnabled(enabled)
+    }
+
     suspend fun setUseLibass(enabled: Boolean) {
         playerSettingsDataStore.setUseLibass(enabled)
     }
