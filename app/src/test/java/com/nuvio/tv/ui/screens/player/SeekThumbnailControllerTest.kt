@@ -104,4 +104,51 @@ class SeekThumbnailControllerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `repeated requests in the same in-flight bucket coalesce into one decode`() = runBlocking {
+        val fakeBitmap = mockk<Bitmap>(relaxed = true).apply {
+            every { isRecycled } returns false
+            every { width } returns 320
+            every { height } returns 180
+        }
+        var extracts = 0
+        val slowBackend = object : SeekFrameBackend {
+            override fun open(url: String, headers: Map<String, String>): Boolean = true
+            override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
+                extracts++
+                Thread.sleep(150L)
+                return fakeBitmap
+            }
+            override fun release() {}
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val controller = SeekThumbnailController(
+            scope = scope,
+            primaryBackendFactory = { slowBackend },
+            fallbackBackendFactory = { slowBackend },
+            debounceMs = 0L,
+            idleReleaseMs = 0L
+        )
+        try {
+            val source = SeekThumbnailSource(url = "https://cdn.example.com/film.mp4", durationMs = 3_600_000L)
+            controller.requestPreview(source, positionMs = 120_000L, enabled = true)
+            delay(20L)
+            controller.requestPreview(source, positionMs = 121_000L, enabled = true)
+            delay(20L)
+            controller.requestPreview(source, positionMs = 122_000L, enabled = true)
+
+            repeat(40) {
+                if (controller.uiState.value.bitmap != null) return@repeat
+                delay(25L)
+            }
+            assertNotNull(controller.uiState.value.bitmap)
+            assertEquals(122_000L, controller.uiState.value.positionMs)
+            assertEquals(1, extracts)
+        } finally {
+            controller.release()
+            scope.cancel()
+        }
+    }
 }

@@ -173,6 +173,7 @@ internal class SeekThumbnailController(
     private var streamUnsupported: Boolean = false
 
     private var fetchJob: Job? = null
+    private var inFlightBucketMs: Long? = null
     private var idleReleaseJob: Job? = null
 
     private val executorLock = Any()
@@ -206,6 +207,7 @@ internal class SeekThumbnailController(
 
         if (exactBitmap != null) {
             latestRequestedBucketMs.set(Long.MIN_VALUE)
+            inFlightBucketMs = null
             fetchJob?.cancel()
             _uiState.value = SeekThumbnailUiState(
                 positionMs = clampedPos,
@@ -226,40 +228,47 @@ internal class SeekThumbnailController(
         )
 
         if (streamUnsupported) return
+        if (fetchJob?.isActive == true && inFlightBucketMs == bucketMs) return
 
         val gen = sessionGeneration.get()
         latestRequestedBucketMs.set(bucketMs)
+        inFlightBucketMs = bucketMs
         fetchJob?.cancel()
         fetchJob = scope.launch(Dispatchers.IO) {
-            if (debounceMs > 0L) delay(debounceMs)
-            if (sessionGeneration.get() != gen) return@launch
+            try {
+                if (debounceMs > 0L) delay(debounceMs)
+                if (sessionGeneration.get() != gen) return@launch
 
-            val bitmap = decodeBucket(gen, source, bucketMs)
-            if (sessionGeneration.get() != gen) return@launch
+                val bitmap = decodeBucket(gen, source, bucketMs)
+                if (sessionGeneration.get() != gen) return@launch
 
-            if (bitmap != null) {
-                putCachedBitmap(bucketMs, bitmap)
-                val updatedAspect = SeekThumbnailPolicy.aspectRatioFor(bitmap.width, bitmap.height)
-                _uiState.update { current ->
-                    if (current.positionMs == null) current
-                    else current.copy(
-                        bitmap = bitmap,
-                        isLoading = false,
-                        aspectRatio = updatedAspect
-                    )
+                if (bitmap != null) {
+                    putCachedBitmap(bucketMs, bitmap)
+                    val updatedAspect = SeekThumbnailPolicy.aspectRatioFor(bitmap.width, bitmap.height)
+                    _uiState.update { current ->
+                        if (current.positionMs == null) current
+                        else current.copy(
+                            bitmap = bitmap,
+                            isLoading = false,
+                            aspectRatio = updatedAspect
+                        )
+                    }
+                } else {
+                    _uiState.update { current ->
+                        if (current.positionMs == null) current
+                        else current.copy(isLoading = false)
+                    }
                 }
-            } else {
-                _uiState.update { current ->
-                    if (current.positionMs == null) current
-                    else current.copy(isLoading = false)
-                }
+                scheduleIdleRelease()
+            } finally {
+                if (inFlightBucketMs == bucketMs) inFlightBucketMs = null
             }
-            scheduleIdleRelease()
         }
     }
 
     fun clearPreview() {
         latestRequestedBucketMs.set(Long.MIN_VALUE)
+        inFlightBucketMs = null
         fetchJob?.cancel()
         fetchJob = null
         if (_uiState.value.positionMs != null || _uiState.value.isLoading) {
@@ -273,6 +282,7 @@ internal class SeekThumbnailController(
     fun releaseExtractorOnly() {
         idleReleaseJob?.cancel()
         idleReleaseJob = null
+        inFlightBucketMs = null
         fetchJob?.cancel()
         fetchJob = null
         submitCleanupOnExecutor()
@@ -281,6 +291,7 @@ internal class SeekThumbnailController(
     fun release() {
         sessionGeneration.incrementAndGet()
         latestRequestedBucketMs.set(Long.MIN_VALUE)
+        inFlightBucketMs = null
         idleReleaseJob?.cancel()
         idleReleaseJob = null
         fetchJob?.cancel()
@@ -296,6 +307,7 @@ internal class SeekThumbnailController(
     private fun resetForNewStream(sourceKey: String, source: SeekThumbnailSource) {
         sessionGeneration.incrementAndGet()
         latestRequestedBucketMs.set(Long.MIN_VALUE)
+        inFlightBucketMs = null
         fetchJob?.cancel()
         fetchJob = null
         idleReleaseJob?.cancel()
