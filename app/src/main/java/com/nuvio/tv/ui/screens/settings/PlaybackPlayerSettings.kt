@@ -202,6 +202,13 @@ internal fun PlaybackPlayerInterfaceSection(
         onToggle = { onUpdate { setChapterTitleEnabled(!settings.chapterTitleEnabled) } },
         enabled = internalPlayer && settings.exoChaptersEnabled
     )
+    SettingsToggleRow(
+        title = stringResource(R.string.playback_seek_thumbnails_title),
+        subtitle = stringResource(R.string.playback_seek_thumbnails_sub),
+        checked = settings.seekThumbnailsEnabled,
+        onToggle = { onUpdate { setSeekThumbnailsEnabled(!settings.seekThumbnailsEnabled) } },
+        enabled = internalPlayer
+    )
 }
 
 @Composable
