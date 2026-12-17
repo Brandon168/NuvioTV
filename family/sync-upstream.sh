@@ -125,17 +125,18 @@ if [[ -n "$tag_override" ]]; then
 elif [[ "$base" == *-* ]]; then
   # On a prerelease track: pick the highest non-draft semver release (beta or stable) so we
   # follow betas and promote seamlessly when stable ships.
-  tag="$(retry gh api "repos/$UPSTREAM/releases?per_page=20" | python3 -I - <<'PY'
+  upstream_rels="$(retry gh api "repos/$UPSTREAM/releases?per_page=20")" || fail "could not read upstream releases"
+  tag="$(python3 -I -c '
 import json, re, sys
 def key(v):
-    m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$', v.strip())
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$", v.strip())
     if not m:
         return None
     core = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
     pre = m.group(4)
     if not pre:
         return (core, 1, ())
-    parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split('.'))
+    parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split("."))
     return (core, 0, parts)
 rels = json.load(sys.stdin)
 cands = []
@@ -149,12 +150,11 @@ for r in rels:
 if not cands:
     raise SystemExit(1)
 print(max(cands)[1])
-PY
-)" || fail "could not read upstream releases"
+' <<<"$upstream_rels")" || fail "could not parse upstream releases"
 else
   tag="$(retry gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)" || fail "could not read upstream's latest release"
 fi
-[[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "upstream release tag '$tag' is not a valid semver tag"
+[[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "upstream release tag '$tag' is not a valid semver tag"
 echo "upstream target release: $tag"
 
 cmp="$(semver_cmp "$tag" "$base")" || fail "could not compare semver '$tag' vs '$base'"
@@ -165,15 +165,19 @@ fi
 
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail "upstream tag $tag not found"
 
-released() { gh release list -R "$FORK" -L 100 --json tagName,isDraft --jq '.[] | select(.isDraft|not) | .tagName' |
-  grep -qE "^${1//./\\.}\+family\.[0-9]+$"; }
+released() {
+  local tags
+  tags="$(gh release list -R "$FORK" -L 100 --json tagName,isDraft --jq '.[] | select(.isDraft|not) | .tagName')" || return 1
+  grep -qE "^${1//./\\.}\+family\.[0-9]+$" <<<"$tags"
+}
 
 check_latest_release() { # the release the updater sees must be <tag>+family.<n> with every APK
-  local endpoint names asset
+  local endpoint names asset fork_rels
   if [[ "$tag" == *-* ]]; then
-    latest="$(gh api "repos/$FORK/releases?per_page=20" | python3 -I - "$tag" <<'PY'
+    fork_rels="$(retry gh api "repos/$FORK/releases?per_page=20")" || fail "could not read fork releases"
+    latest="$(python3 -I -c '
 import json, re, sys
-prefix = re.escape(sys.argv[1]) + r'\+family\.(\d+)$'
+prefix = re.escape(sys.argv[1]) + r"\+family\.(\d+)$"
 best = None
 for r in json.load(sys.stdin):
     if r.get("draft"):
@@ -187,8 +191,7 @@ for r in json.load(sys.stdin):
 if best is None:
     raise SystemExit(1)
 print(best[1])
-PY
-)" || fail "could not find a non-draft fork release matching $tag+family.<n>"
+' "$tag" <<<"$fork_rels")" || fail "could not find a non-draft fork release matching $tag+family.<n>"
     endpoint="repos/$FORK/releases/tags/${latest//+/%2B}"
   else
     latest="$(gh api "repos/$FORK/releases/latest" --jq .tag_name)" || fail "could not read the fork's latest release"
