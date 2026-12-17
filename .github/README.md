@@ -1,7 +1,8 @@
 # Nuvio Family
 
-A small family fork of [NuvioTV](https://github.com/NuvioMedia/NuvioTV): upstream's latest **stable**
-release plus a few changes that make playback start about twice as fast on our TVs.
+A small family fork of [NuvioTV](https://github.com/NuvioMedia/NuvioTV): upstream's latest release
+(currently on the 1.2.0 beta track) plus faster playback startup, seek preview thumbnails, and
+a few household quality-of-life fixes.
 
 ## Why this fork exists
 
@@ -45,10 +46,13 @@ The `family` branch is an upstream release tag plus a few commits:
 1. Playback start-up: prefetch the add-on search on Continue Watching / Next Up focus and on a title
    page's Play button, preload the auto-play stream's head and Cues, and overlap the frame-rate display
    switch with player start-up.
-2. The in-app updater reads this repository's releases instead of upstream's.
-3. The version scheme below.
-4. `.github/workflows/family-release.yml` (build and publish) and `family/` (daily upstream sync,
-   badged icons and the "Nuvio Family" label).
+2. On-device seek preview thumbnails above the progress bar while scrubbing (hardware `MediaMetadataRetriever`
+   with bundled `nextlib-mediainfo` fallback; lazy on-scrub so startup stays untouched).
+3. Play deep link (`nuvio://play/<type>/<id>?profile=<name>`), search empty-cache retry, keyboard return
+   focus fix, and opt-in per-TV app-health diagnostics.
+4. The in-app updater reads this repository's releases instead of upstream's, with `<upstream>+family.<n>`
+   versioning, `.github/workflows/family-release.yml`, and `family/` (daily upstream sync, badged icons,
+   and the "Nuvio Family" label).
 
 The build carries Nuvio's own public account, TMDB and Simkl settings, so profiles, add-ons and progress
 sync the same as the official app. It has no Trakt keys (Trakt sign-in doesn't work) and sends no crash
