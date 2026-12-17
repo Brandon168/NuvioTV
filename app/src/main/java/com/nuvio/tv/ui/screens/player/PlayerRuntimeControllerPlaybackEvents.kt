@@ -1740,6 +1740,7 @@ fun PlayerRuntimeController.onEvent(
         is PlayerEvent.OnSeekBy -> {
             if (_playbackTimeline.value.isLive) return
             pendingPreviewSeekPosition = null
+            seekThumbnailController.clearPreview()
             val current = currentPlaybackPositionMs() ?: 0L
             val maxDuration = currentPlaybackDurationMs().takeIf { it >= 0 } ?: Long.MAX_VALUE
             val requested = (current + event.deltaMs)
@@ -1770,6 +1771,7 @@ fun PlayerRuntimeController.onEvent(
                 .coerceAtMost(maxDuration)
             pendingPreviewSeekPosition = target
             updatePlaybackTimeline(currentPosition = target)
+            requestSeekThumbnailPreview(target)
             if (_uiState.value.showControls) {
                 showControlsTemporarily()
             } else {
@@ -1779,6 +1781,7 @@ fun PlayerRuntimeController.onEvent(
         PlayerEvent.OnCommitPreviewSeek -> {
             if (_playbackTimeline.value.isLive) return
             val requested = pendingPreviewSeekPosition
+            seekThumbnailController.clearPreview()
             if (requested != null) {
                 val target = if (isPartyControlLocked) ownSeekTarget(requested) else requested
                 if (target == null) {
@@ -1801,6 +1804,7 @@ fun PlayerRuntimeController.onEvent(
         is PlayerEvent.OnSeekTo -> {
             if (_playbackTimeline.value.isLive) return
             pendingPreviewSeekPosition = null
+            seekThumbnailController.clearPreview()
             val target = if (isPartyControlLocked) ownSeekTarget(event.position) ?: return else event.position
             seekPlaybackTo(target, SeekParameters.CLOSEST_SYNC)
             updatePlaybackTimeline(currentPosition = target)

@@ -381,6 +381,8 @@ data class PlayerSettings(
     val exoChaptersEnabled: Boolean = false,
     /** The current chapter's title above the progress bar, when chapters are shown. */
     val chapterTitleEnabled: Boolean = true,
+    /** On-device preview thumbnail above the progress bar while scrubbing. */
+    val seekThumbnailsEnabled: Boolean = true,
     val mpvHi10pGnextSoftwareFallbackEnabled: Boolean = false,
     val mpvHardwareDecodeMode: MpvHardwareDecodeMode = MpvHardwareDecodeMode.HARDWARE_DIRECT,
     // Display settings
@@ -733,6 +735,7 @@ class PlayerSettingsDataStore @Inject constructor(
     private val stripHdr10PlusSeiKey = booleanPreferencesKey("strip_hdr10plus_sei")
     private val exoChaptersEnabledKey = booleanPreferencesKey("exo_chapters_enabled")
     private val chapterTitleEnabledKey = booleanPreferencesKey("chapter_title_enabled")
+    private val seekThumbnailsEnabledKey = booleanPreferencesKey("seek_thumbnails_enabled")
     private val mpvHi10pGnextSoftwareFallbackEnabledKey =
         booleanPreferencesKey("mpv_hi10p_gnext_software_fallback_enabled")
     private val mpvHardwareDecodeModeKey = stringPreferencesKey("mpv_hardware_decode_mode")
@@ -1153,6 +1156,7 @@ class PlayerSettingsDataStore @Inject constructor(
                 stripHdr10PlusSei = prefs[stripHdr10PlusSeiKey] ?: false,
                 exoChaptersEnabled = prefs[exoChaptersEnabledKey] ?: false,
                 chapterTitleEnabled = prefs[chapterTitleEnabledKey] ?: true,
+                seekThumbnailsEnabled = prefs[seekThumbnailsEnabledKey] ?: true,
                 mpvHi10pGnextSoftwareFallbackEnabled =
                     prefs[mpvHi10pGnextSoftwareFallbackEnabledKey] ?: false,
                 mpvHardwareDecodeMode = parseMpvHardwareDecodeMode(prefs[mpvHardwareDecodeModeKey]),
@@ -1891,6 +1895,7 @@ class PlayerSettingsDataStore @Inject constructor(
     suspend fun setStripHdr10PlusSei(enabled: Boolean) { store().edit { it[stripHdr10PlusSeiKey] = enabled } }
     suspend fun setExoChaptersEnabled(enabled: Boolean) { store().edit { it[exoChaptersEnabledKey] = enabled } }
     suspend fun setChapterTitleEnabled(enabled: Boolean) { store().edit { it[chapterTitleEnabledKey] = enabled } }
+    suspend fun setSeekThumbnailsEnabled(enabled: Boolean) { store().edit { it[seekThumbnailsEnabledKey] = enabled } }
 
     // Subtitle styles
     suspend fun setSubtitlePreferredLanguage(language: String) {

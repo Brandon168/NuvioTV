@@ -366,6 +366,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
                     osdClockEnabled = settings.osdClockEnabled,
                     chaptersEnabled = settings.exoChaptersEnabled,
                     showChapterTitle = settings.chapterTitleEnabled,
+                    seekThumbnailsEnabled = settings.seekThumbnailsEnabled,
                     // Turning chapters off hides them at once; skip intro keeps its own copy.
                     chapters = when {
                         !settings.exoChaptersEnabled -> emptyList()

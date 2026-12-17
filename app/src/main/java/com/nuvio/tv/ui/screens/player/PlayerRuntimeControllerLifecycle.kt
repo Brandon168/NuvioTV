@@ -15,6 +15,8 @@ internal fun PlayerRuntimeController.releasePlayer(
     keepTorrentStream: Boolean = false
 ) {
     if (flushPlaybackState) cancelStreamFallback()
+    seekThumbnailController.clearPreview()
+    seekThumbnailController.releaseExtractorOnly()
     logScrobbleDiagnostic("release_player", "flushPlaybackState=$flushPlaybackState")
 
     // Preserve current subtitle selection across any rebuild. When the user explicitly
