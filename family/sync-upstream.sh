@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Keep the family fork on NuvioMedia/NuvioTV's latest stable release.
+# Keep the family fork synced with NuvioMedia/NuvioTV releases.
 #
-# Daily (nuvio-family-sync.timer): ask GitHub for upstream's latest stable release; when the
-# family branch is not built on it yet, rebase the family commits onto it, push, run the
-# "Family release" workflow, wait for that run and check the published release assets.
-# Deterministic, no AI. Success is silent. Any failure, and the day upstream ships the
-# Continue Watching prefetch itself (our commit drops out of the rebase), wakes Sev in
-# $SEV_CONVERSATION through sevd's /v1/wake.
+# Daily (nuvio-family-sync.timer): when family is built on a stable tag, track upstream's
+# latest stable release; when built on a prerelease (e.g. 1.2.0-beta.7), track the highest
+# semver upstream release (prerelease or stable) so it follows betas and promotes cleanly
+# to stable without ever downgrading. Deterministic, no AI. Success is silent. Any failure,
+# and the day upstream ships the Continue Watching prefetch itself (our commit drops out of
+# the rebase), wakes Sev in $SEV_CONVERSATION through sevd's /v1/wake.
 #
 # Never call a pay-per-token model from here or from anything this wakes (Venice, Gateway
 # keys, DeepSeek API, any key in ~/assistant/.secrets); conflict fixes go to a subscription
 # worker (Token Pass DeepSeek first).
 #
-# Usage: sync-upstream.sh [--tag X.Y.Z] [--dry-run] [--test-failure]
-#   --tag           pretend upstream's latest stable is X.Y.Z (testing)
+# Usage: sync-upstream.sh [--tag X.Y.Z[-beta.N]] [--dry-run] [--test-failure]
+#   --tag           pretend upstream's target release is this tag (testing)
 #   --dry-run       stop before pushing
 #   --test-failure  send one clearly-labelled test wake and exit 1
 set -euo pipefail
@@ -83,16 +83,26 @@ fi
 
 retry() { local _; for _ in 1 2 3; do "$@" && return 0; sleep 30; done; return 1; }
 
-# 1. Upstream's latest stable release (GitHub "Latest" excludes prereleases and drafts).
-if [[ -n "$tag_override" ]]; then
-  tag="$tag_override"
-else
-  tag="$(retry gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)" || fail "could not read upstream's latest release"
-fi
-[[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "upstream latest release tag '$tag' is not a stable X.Y.Z"
-echo "upstream latest stable: $tag"
+semver_cmp() { # prints -1, 0, or 1 comparing $1 vs $2
+  python3 -I - "$1" "$2" <<'PY'
+import re, sys
+def parse(v):
+    m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$', v.strip())
+    if not m:
+        raise SystemExit(2)
+    core = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    pre = m.group(4)
+    if not pre:
+        return (core, 1, ())
+    parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split('.'))
+    return (core, 0, parts)
+a, b = parse(sys.argv[1]), parse(sys.argv[2])
+print(-1 if a < b else (1 if a > b else 0))
+PY
+}
 
-# 2. Work clone (separate from any dev checkout).
+# 1. Work clone (separate from any dev checkout) — inspect current base first so we know
+# whether family is tracking stable or prereleases.
 if [[ ! -d "$REPO/.git" ]]; then
   git clone -q "git@github.com:$FORK.git" "$REPO"
   git -C "$REPO" remote add upstream "git@github.com:$UPSTREAM.git"
@@ -100,15 +110,60 @@ fi
 cd "$REPO"
 git rebase --abort >/dev/null 2>&1 || true
 retry git fetch -q origin || fail "git fetch origin failed"
-# All upstream tags: the previous stable tag marks where the family commits start.
+# All upstream tags: the previous upstream tag marks where the family commits start.
 retry git fetch -q --tags upstream || fail "git fetch upstream failed"
-git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail "upstream tag $tag not found"
 git checkout -q -B "$BRANCH" "origin/$BRANCH"
 git reset -q --hard "origin/$BRANCH"
 remote_tip="$(git rev-parse HEAD)"   # exact lease for the force-push
 
-base="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' --exclude '*+*' HEAD)"
+base="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' --exclude '*+*' HEAD)"
 echo "family is built on: $base"
+
+# 2. Pick upstream target release.
+if [[ -n "$tag_override" ]]; then
+  tag="$tag_override"
+elif [[ "$base" == *-* ]]; then
+  # On a prerelease track: pick the highest non-draft semver release (beta or stable) so we
+  # follow betas and promote seamlessly when stable ships.
+  tag="$(retry gh api "repos/$UPSTREAM/releases?per_page=20" | python3 -I - <<'PY'
+import json, re, sys
+def key(v):
+    m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$', v.strip())
+    if not m:
+        return None
+    core = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    pre = m.group(4)
+    if not pre:
+        return (core, 1, ())
+    parts = tuple((0, int(p)) if p.isdigit() else (1, p) for p in pre.split('.'))
+    return (core, 0, parts)
+rels = json.load(sys.stdin)
+cands = []
+for r in rels:
+    if r.get("draft"):
+        continue
+    t = r.get("tag_name") or ""
+    k = key(t)
+    if k is not None:
+        cands.append((k, t))
+if not cands:
+    raise SystemExit(1)
+print(max(cands)[1])
+PY
+)" || fail "could not read upstream releases"
+else
+  tag="$(retry gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)" || fail "could not read upstream's latest release"
+fi
+[[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "upstream release tag '$tag' is not a valid semver tag"
+echo "upstream target release: $tag"
+
+cmp="$(semver_cmp "$tag" "$base")" || fail "could not compare semver '$tag' vs '$base'"
+if [[ "$cmp" == "-1" ]]; then
+  echo "family base $base is already newer than upstream target $tag; skipping"
+  exit 0
+fi
+
+git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail "upstream tag $tag not found"
 
 released() { gh release list -R "$FORK" -L 100 --json tagName,isDraft --jq '.[] | select(.isDraft|not) | .tagName' |
   grep -qE "^${1//./\\.}\+family\.[0-9]+$"; }
