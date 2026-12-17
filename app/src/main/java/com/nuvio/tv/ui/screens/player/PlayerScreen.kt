@@ -2971,7 +2971,7 @@ private fun PlayerControlsOverlay(
             )
 
             Box(modifier = Modifier.fillMaxWidth()) {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = !skipIntroVisible,
                     enter = fadeIn(animationSpec = tween(NuvioMotion.tokens.durations.fast)),
                     exit = fadeOut(animationSpec = tween(NuvioMotion.tokens.durations.fast))
