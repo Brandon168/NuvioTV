@@ -92,82 +92,118 @@ internal fun SeekThumbnailPreview(
         }
         val bitmap = state.bitmap?.takeIf { !it.isRecycled }
         val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+        val showImageFrame = imageBitmap != null || state.isLoading
+        val effectiveWidth = if (showImageFrame) cardWidth else 180.dp
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val density = LocalDensity.current
                 val maxWidthPx = with(density) { maxWidth.toPx() }
-                val cardWidthPx = with(density) { cardWidth.toPx() }
-                val rawLeftPx = maxWidthPx * animatedFraction - cardWidthPx / 2f
-                val clampedLeftPx = rawLeftPx.coerceIn(0f, (maxWidthPx - cardWidthPx).coerceAtLeast(0f))
+                val itemWidthPx = with(density) { effectiveWidth.toPx() }
+                val rawLeftPx = maxWidthPx * animatedFraction - itemWidthPx / 2f
+                val clampedLeftPx = rawLeftPx.coerceIn(0f, (maxWidthPx - itemWidthPx).coerceAtLeast(0f))
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .offset { IntOffset(clampedLeftPx.roundToInt(), 0) }
-                        .width(cardWidth)
+                        .width(effectiveWidth)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(cardWidth)
-                            .height(SeekThumbHeight)
-                            .clip(cardShape)
-                            .background(Color(0xE6101216))
-                            .border(
-                                width = 1.5.dp,
-                                color = Color.White.copy(alpha = 0.85f),
-                                shape = cardShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (imageBitmap != null) {
-                            Image(
-                                bitmap = imageBitmap,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(40.dp)
-                                    .align(Alignment.BottomCenter)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                    if (showImageFrame) {
+                        Box(
+                            modifier = Modifier
+                                .width(cardWidth)
+                                .height(SeekThumbHeight)
+                                .clip(cardShape)
+                                .background(Color(0xE6101216))
+                                .border(
+                                    width = 1.5.dp,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    shape = cardShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (imageBitmap != null) {
+                                Image(
+                                    bitmap = imageBitmap,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .align(Alignment.BottomCenter)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                                            )
                                         )
-                                    )
-                            )
-                        } else if (state.isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White.copy(alpha = 0.75f)
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White.copy(alpha = 0.75f)
+                                )
+                            }
+
+                            // Timestamp (+ optional chapter name) anchored neatly at bottom of the preview frame.
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                                        append(formatSeekPreviewTime(posMs))
+                                    }
+                                    if (chapterName != null) {
+                                        append(" · ")
+                                        withStyle(SpanStyle(color = NuvioTheme.colors.Secondary)) {
+                                            append(chapterName)
+                                        }
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .widthIn(max = cardWidth - 12.dp)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                         }
-
-                        // Timestamp (+ optional chapter name) anchored neatly at bottom of the preview frame.
-                        Text(
-                            text = buildAnnotatedString {
-                                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                                    append(formatSeekPreviewTime(posMs))
-                                }
-                                if (chapterName != null) {
-                                    append(" · ")
-                                    withStyle(SpanStyle(color = NuvioTheme.colors.Secondary)) {
-                                        append(chapterName)
-                                    }
-                                }
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    } else {
+                        // Graceful compact timestamp pill when a stream cannot decode preview frames.
+                        Box(
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .widthIn(max = cardWidth - 12.dp)
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        )
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xE6101216))
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                                        append(formatSeekPreviewTime(posMs))
+                                    }
+                                    if (chapterName != null) {
+                                        append(" · ")
+                                        withStyle(SpanStyle(color = NuvioTheme.colors.Secondary)) {
+                                            append(chapterName)
+                                        }
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 160.dp)
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
