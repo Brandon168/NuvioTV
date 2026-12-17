@@ -214,6 +214,9 @@ class PlayerViewModel @Inject constructor(
     val playbackTimeline: StateFlow<PlaybackTimelineState>
         get() = controller.playbackTimeline
 
+    internal val seekThumbnailState: StateFlow<SeekThumbnailUiState>
+        get() = controller.seekThumbnailState
+
     val postPlayRecommendationUiState: StateFlow<PostPlayRecommendationUiState>
         get() = postPlayRecommendationController.uiState
 

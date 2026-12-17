@@ -114,6 +114,8 @@ data class PlayerUiState(
     val chaptersEnabled: Boolean = false,
     /** Whether the current chapter's title is shown above the progress bar. */
     val showChapterTitle: Boolean = true,
+    /** Whether seek preview thumbnails are enabled while scrubbing. */
+    val seekThumbnailsEnabled: Boolean = true,
     val showChaptersPanel: Boolean = false,
     val audioDelayMs: Int = 0,
     val audioAmplificationDb: Int = 0,

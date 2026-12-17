@@ -94,6 +94,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -1789,7 +1790,8 @@ fun PlayerScreen(
             SeekOverlayHost(
                 viewModel = viewModel,
                 chapters = uiState.chapters,
-                showChapterTitle = uiState.showChapterTitle
+                showChapterTitle = uiState.showChapterTitle,
+                seekThumbnailsEnabled = uiState.seekThumbnailsEnabled
             )
         }
 
@@ -3018,72 +3020,99 @@ private fun PlayerControlsOverlay(
                 .padding(horizontal = NuvioTheme.spacing.xxl, vertical = NuvioTheme.spacing.xl)
         ) {
             val skipIntroVisible = uiState.activeSkipInterval != null
+            val seekThumbnailState by viewModel.seekThumbnailState.collectAsState()
+            val controlsTimeline by viewModel.playbackTimeline.collectAsState()
+            val seekThumbActive = !isLivePlayback &&
+                uiState.seekThumbnailsEnabled &&
+                seekThumbnailState.positionMs != null &&
+                controlsTimeline.duration > 0L
+            val titleAlpha by animateFloatAsState(
+                targetValue = if (seekThumbActive) 0f else 1f,
+                animationSpec = tween(110),
+                label = "playerTitleUnderSeekThumb"
+            )
 
-            AnimatedVisibility(
-                visible = !skipIntroVisible,
-                enter = fadeIn(animationSpec = tween(NuvioMotion.tokens.durations.fast)),
-                exit = fadeOut(animationSpec = tween(NuvioMotion.tokens.durations.fast))
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    val displayName = if (uiState.currentSeason != null && uiState.currentEpisode != null) {
-                        uiState.contentName ?: uiState.title
-                    } else {
-                        uiState.title
-                    }
-
-                    Text(
-                        text = displayName,
-                        modifier = Modifier.reportRightEdge("name", titleRights),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    if (uiState.currentSeason != null && uiState.currentEpisode != null) {
-                        val seasonEpisodeCode = stringResource(
-                            R.string.season_episode_format,
-                            uiState.currentSeason,
-                            uiState.currentEpisode
-                        )
-                        val appContext = LocalContext.current
-                        val localizedEpisodeTitle = uiState.currentEpisodeTitle
-                            ?.takeIf { it.isNotBlank() }
-                            ?.localizeEpisodeTitle(appContext)
-                        val episodeInfo = if (localizedEpisodeTitle != null) {
-                            "$seasonEpisodeCode • $localizedEpisodeTitle"
+            Box(modifier = Modifier.fillMaxWidth()) {
+                AnimatedVisibility(
+                    visible = !skipIntroVisible,
+                    enter = fadeIn(animationSpec = tween(NuvioMotion.tokens.durations.fast)),
+                    exit = fadeOut(animationSpec = tween(NuvioMotion.tokens.durations.fast))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = titleAlpha }
+                    ) {
+                        val displayName = if (uiState.currentSeason != null && uiState.currentEpisode != null) {
+                            uiState.contentName ?: uiState.title
                         } else {
-                            seasonEpisodeCode
+                            uiState.title
                         }
+
                         Text(
-                            text = episodeInfo,
-                            modifier = Modifier.reportRightEdge("episode", titleRights),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                textDirection = (localizedEpisodeTitle ?: seasonEpisodeCode).contentTextDirection()
-                            ),
-                            color = Color.White.copy(alpha = 0.9f),
+                            text = displayName,
+                            modifier = Modifier.reportRightEdge("name", titleRights),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
 
-                    if (playerBadges.isNotEmpty()) {
-                        PlayerBadges(
-                            badges = playerBadges,
-                            modifier = Modifier
-                                .padding(vertical = NuvioTheme.spacing.xs)
-                                .reportRightEdge("badges", titleRights)
-                        )
-                    }
+                        if (uiState.currentSeason != null && uiState.currentEpisode != null) {
+                            val seasonEpisodeCode = stringResource(
+                                R.string.season_episode_format,
+                                uiState.currentSeason,
+                                uiState.currentEpisode
+                            )
+                            val appContext = LocalContext.current
+                            val localizedEpisodeTitle = uiState.currentEpisodeTitle
+                                ?.takeIf { it.isNotBlank() }
+                                ?.localizeEpisodeTitle(appContext)
+                            val episodeInfo = if (localizedEpisodeTitle != null) {
+                                "$seasonEpisodeCode • $localizedEpisodeTitle"
+                            } else {
+                                seasonEpisodeCode
+                            }
+                            Text(
+                                text = episodeInfo,
+                                modifier = Modifier.reportRightEdge("episode", titleRights),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    textDirection = (localizedEpisodeTitle ?: seasonEpisodeCode).contentTextDirection()
+                                ),
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
-                    if (!uiState.releaseYear.isNullOrBlank()) {
-                        Text(
-                            text = uiState.releaseYear.orEmpty(),
-                            modifier = Modifier.reportRightEdge("year", titleRights),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.68f)
-                        )
+                        if (playerBadges.isNotEmpty()) {
+                            PlayerBadges(
+                                badges = playerBadges,
+                                modifier = Modifier
+                                    .padding(vertical = NuvioTheme.spacing.xs)
+                                    .reportRightEdge("badges", titleRights)
+                            )
+                        }
+
+                        if (!uiState.releaseYear.isNullOrBlank()) {
+                            Text(
+                                text = uiState.releaseYear.orEmpty(),
+                                modifier = Modifier.reportRightEdge("year", titleRights),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.68f)
+                            )
+                        }
                     }
+                }
+
+                if (!isLivePlayback && uiState.seekThumbnailsEnabled) {
+                    SeekThumbnailPreview(
+                        state = seekThumbnailState,
+                        durationMs = controlsTimeline.duration,
+                        chapters = uiState.chapters,
+                        showChapterTitle = uiState.showChapterTitle,
+                        modifier = Modifier.align(Alignment.BottomStart)
+                    )
                 }
             }
 
@@ -3110,7 +3139,7 @@ private fun PlayerControlsOverlay(
                         PlayerControlsProgressBarHost(
                             viewModel = viewModel,
                             chapters = uiState.chapters,
-                            showChapterTitle = uiState.showChapterTitle,
+                            showChapterTitle = uiState.showChapterTitle && !seekThumbActive,
                             focusRequester = progressBarFocusRequester,
                             upFocusRequester = progressBarUpFocusRequester,
                             downFocusRequester = playPauseFocusRequester,
@@ -3747,15 +3776,28 @@ private fun SeekOverlay(
     duration: Long,
     bufferedPosition: Long = 0L,
     chapters: List<PlayerChapter> = emptyList(),
-    showChapterTitle: Boolean = true
+    showChapterTitle: Boolean = true,
+    seekThumbnailState: SeekThumbnailUiState = SeekThumbnailUiState(),
+    seekThumbnailsEnabled: Boolean = true
 ) {
+    val seekThumbActive = seekThumbnailsEnabled &&
+        seekThumbnailState.positionMs != null &&
+        duration > 0L
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = NuvioTheme.spacing.xxl, vertical = NuvioTheme.spacing.xl)
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            if (showChapterTitle) {
+            if (seekThumbnailsEnabled) {
+                SeekThumbnailPreview(
+                    state = seekThumbnailState,
+                    durationMs = duration,
+                    chapters = chapters,
+                    showChapterTitle = showChapterTitle
+                )
+            }
+            if (showChapterTitle && !seekThumbActive) {
                 ChapterTitle(chapters = chapters, positionMs = currentPosition)
             }
             ProgressBar(
@@ -3788,16 +3830,20 @@ private fun SeekOverlay(
 private fun SeekOverlayHost(
     viewModel: PlayerViewModel,
     chapters: List<PlayerChapter>,
-    showChapterTitle: Boolean
+    showChapterTitle: Boolean,
+    seekThumbnailsEnabled: Boolean
 ) {
     val playbackTimeline by viewModel.playbackTimeline.collectAsState()
+    val seekThumbnailState by viewModel.seekThumbnailState.collectAsState()
 
     SeekOverlay(
         currentPosition = playbackTimeline.currentPosition,
         duration = playbackTimeline.duration,
         bufferedPosition = playbackTimeline.bufferedPosition,
         chapters = chapters,
-        showChapterTitle = showChapterTitle
+        showChapterTitle = showChapterTitle,
+        seekThumbnailState = seekThumbnailState,
+        seekThumbnailsEnabled = seekThumbnailsEnabled
     )
 }
 

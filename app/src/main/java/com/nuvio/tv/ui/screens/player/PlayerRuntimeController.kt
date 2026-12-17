@@ -378,6 +378,30 @@ class PlayerRuntimeController(
     internal val _playbackTimeline = MutableStateFlow(PlaybackTimelineState())
     val playbackTimeline: StateFlow<PlaybackTimelineState> = _playbackTimeline.asStateFlow()
 
+    internal val seekThumbnailController = SeekThumbnailController(scope)
+    internal val seekThumbnailState: StateFlow<SeekThumbnailUiState> = seekThumbnailController.uiState
+
+    internal fun requestSeekThumbnailPreview(positionMs: Long) {
+        val state = _uiState.value
+        val timeline = _playbackTimeline.value
+        val videoFormat = _exoPlayer?.videoFormat
+        seekThumbnailController.requestPreview(
+            source = SeekThumbnailSource(
+                url = currentStreamUrl,
+                headers = currentHeaders,
+                durationMs = timeline.duration,
+                isLive = timeline.isLive,
+                isTorrent = isTorrentStream || state.isTorrentStream,
+                isEncrypted = !currentClearKeys.isNullOrBlank(),
+                mimeType = currentStreamMimeType,
+                videoWidth = videoFormat?.width?.takeIf { it > 0 },
+                videoHeight = videoFormat?.height?.takeIf { it > 0 }
+            ),
+            positionMs = positionMs,
+            enabled = state.seekThumbnailsEnabled
+        )
+    }
+
     internal val liveWatchClock = LivePlaybackWatchClock()
     internal var livePlaybackLatched: Boolean = false
     internal var mpvDurationGrowth = LivePlaybackUiPolicy.DurationGrowth()
@@ -938,6 +962,7 @@ class PlayerRuntimeController(
         cancelStreamFallback()
         com.nuvio.tv.core.usenet.UsenetSidecar.peek()?.release(currentStreamUrl)
         releasePlayer()
+        seekThumbnailController.release()
         stopTorrentStream()
         torrentService.shutdown()
         startupLoadingReportJob?.cancel()
