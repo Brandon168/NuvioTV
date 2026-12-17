@@ -5,7 +5,6 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Process
 import android.util.Log
-import android.util.LruCache
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfo
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import kotlinx.coroutines.CoroutineScope
@@ -153,7 +152,11 @@ internal class SeekThumbnailController(
     val uiState: StateFlow<SeekThumbnailUiState> = _uiState.asStateFlow()
 
     private val cacheLock = Any()
-    private val bitmapCache = LruCache<Long, Bitmap>(cacheCapacity.coerceAtLeast(8))
+    private val maxCacheEntries = cacheCapacity.coerceAtLeast(8)
+    private val bitmapCache = object : LinkedHashMap<Long, Bitmap>(maxCacheEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Bitmap>?): Boolean =
+            size > maxCacheEntries
+    }
 
     private val sessionGeneration = AtomicLong(0L)
     private var activeSourceKey: String? = null
@@ -480,17 +483,17 @@ internal class SeekThumbnailController(
     }
 
     private fun getCachedBitmap(bucketMs: Long): Bitmap? = synchronized(cacheLock) {
-        bitmapCache.get(bucketMs)?.takeIf { !it.isRecycled }
+        bitmapCache[bucketMs]?.takeIf { !it.isRecycled }
     }
 
     private fun putCachedBitmap(bucketMs: Long, bitmap: Bitmap) = synchronized(cacheLock) {
-        bitmapCache.put(bucketMs, bitmap)
+        bitmapCache[bucketMs] = bitmap
     }
 
     private fun findNearestCachedBitmap(bucketMs: Long): Bitmap? = synchronized(cacheLock) {
         var best: Bitmap? = null
         var bestDist = SeekThumbnailPolicy.NEAREST_FALLBACK_WINDOW_MS + 1L
-        for ((key, bmp) in bitmapCache.snapshot()) {
+        for ((key, bmp) in bitmapCache) {
             if (bmp.isRecycled) continue
             val dist = abs(key - bucketMs)
             if (dist < bestDist) {
@@ -502,7 +505,7 @@ internal class SeekThumbnailController(
     }
 
     private fun clearCache() = synchronized(cacheLock) {
-        bitmapCache.evictAll()
+        bitmapCache.clear()
     }
 
     private fun aspectFromStateOrSource(bitmap: Bitmap?, source: SeekThumbnailSource): Float {
