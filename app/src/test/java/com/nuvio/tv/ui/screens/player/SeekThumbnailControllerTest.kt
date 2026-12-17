@@ -78,8 +78,10 @@ class SeekThumbnailControllerTest {
             idleReleaseMs = 0L
         )
         try {
-            val source = SeekThumbnailSource(url = "https://cdn.example.com/film.mkv", durationMs = 3_600_000L)
-            controller.requestPreview(source, positionMs = 122_000L, enabled = true)
+            val mp4Source = SeekThumbnailSource(url = "https://cdn.example.com/film.mp4", durationMs = 3_600_000L)
+            assertFalse(SeekThumbnailPolicy.prefersFfmpegFirst(mp4Source))
+            assertTrue(SeekThumbnailPolicy.prefersFfmpegFirst(mp4Source.copy(url = "https://cdn.example.com/film.mkv")))
+            controller.requestPreview(mp4Source, positionMs = 122_000L, enabled = true)
 
             repeat(40) {
                 if (controller.uiState.value.bitmap != null) return@repeat
@@ -90,7 +92,7 @@ class SeekThumbnailControllerTest {
             assertEquals(1, fallbackExtracts)
 
             // Same 10 s bucket (120_000 ms) hits cache with zero additional backend calls.
-            controller.requestPreview(source, positionMs = 123_500L, enabled = true)
+            controller.requestPreview(mp4Source, positionMs = 123_500L, enabled = true)
             assertNotNull(controller.uiState.value.bitmap)
             assertEquals(1, fallbackExtracts)
 
