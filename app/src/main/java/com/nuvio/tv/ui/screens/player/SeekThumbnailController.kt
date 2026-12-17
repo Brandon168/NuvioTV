@@ -119,6 +119,14 @@ internal object SeekThumbnailPolicy {
                 lower == "proxy-authorization" || lower.startsWith("x-")
         }
 
+    fun prefersFfmpegFirst(source: SeekThumbnailSource): Boolean {
+        if (hasCustomAuthHeaders(source.headers)) return false
+        val lower = source.url.lowercase(Locale.US).substringBefore('?').substringBefore('#')
+        val mime = source.mimeType?.lowercase(Locale.US).orEmpty()
+        return lower.endsWith(".mkv") || lower.endsWith(".webm") || lower.endsWith(".avi") ||
+            mime.contains("matroska") || mime.contains("webm")
+    }
+
     fun defaultCacheCapacity(maxHeapBytes: Long = Runtime.getRuntime().maxMemory()): Int =
         if (maxHeapBytes <= 280L * 1024L * 1024L) 24 else 48
 }
@@ -145,7 +153,7 @@ internal class SeekThumbnailController(
     companion object {
         private const val TAG = "SeekThumbnails"
         private const val MAX_CONSECUTIVE_FAILURES = 3
-        private const val PRIMARY_FAILURES_BEFORE_FALLBACK = 2
+        private const val PRIMARY_FAILURES_BEFORE_FALLBACK = 1
     }
 
     private val _uiState = MutableStateFlow(SeekThumbnailUiState())
@@ -169,9 +177,10 @@ internal class SeekThumbnailController(
     private val executorLock = Any()
     private var executor: ExecutorService? = null
 
-    // Owned exclusively by the single-thread executor.
+    // Owned exclusively by the single-thread executor (and reset on stream switch).
     private var activeBackend: SeekFrameBackend? = null
     private var activeBackendUrl: String? = null
+    private var backendSessionUrl: String? = null
     private var usingFallbackBackend: Boolean = false
     private var primaryFailureCount: Int = 0
     private var consecutiveFailures: Int = 0
@@ -336,8 +345,9 @@ internal class SeekThumbnailController(
     private fun decodeOnWorkerThread(source: SeekThumbnailSource, bucketMs: Long): Bitmap? {
         if (streamUnsupported) return null
 
-        if (activeBackendUrl != source.url) {
+        if (backendSessionUrl != source.url) {
             releaseBackendOnWorkerThread()
+            backendSessionUrl = source.url
             usingFallbackBackend = false
             primaryFailureCount = 0
             consecutiveFailures = 0
@@ -351,11 +361,18 @@ internal class SeekThumbnailController(
             }
         }
 
+        val startedAt = System.nanoTime()
         val frame = runCatching {
             activeBackend?.extractFrame(bucketMs, SEEK_THUMBNAIL_MAX_WIDTH, SEEK_THUMBNAIL_MAX_HEIGHT)
         }.getOrNull()
 
         if (frame != null) {
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            Log.i(
+                TAG,
+                "Decoded ${frame.width}x${frame.height} at ${bucketMs}ms in ${elapsedMs}ms " +
+                    "(backend=${activeBackend?.javaClass?.simpleName})"
+            )
             consecutiveFailures = 0
             return frame
         }
@@ -363,11 +380,11 @@ internal class SeekThumbnailController(
         consecutiveFailures++
         if (!usingFallbackBackend) {
             primaryFailureCount++
-            if (primaryFailureCount >= PRIMARY_FAILURES_BEFORE_FALLBACK && canTryFallback(source)) {
-                Log.i(TAG, "Primary thumbnail decoder returned null $primaryFailureCount times; trying FFmpeg fallback")
+            if (primaryFailureCount >= PRIMARY_FAILURES_BEFORE_FALLBACK && canTrySecondary(source)) {
+                Log.i(TAG, "First thumbnail decoder returned null; switching to secondary backend")
                 releaseBackendOnWorkerThread()
                 usingFallbackBackend = true
-                if (openFallbackOnWorkerThread(source)) {
+                if (openSecondaryOnWorkerThread(source)) {
                     val retry = runCatching {
                         activeBackend?.extractFrame(bucketMs, SEEK_THUMBNAIL_MAX_WIDTH, SEEK_THUMBNAIL_MAX_HEIGHT)
                     }.getOrNull()
@@ -387,40 +404,51 @@ internal class SeekThumbnailController(
         return null
     }
 
+    private fun firstBackendFor(source: SeekThumbnailSource): SeekFrameBackend =
+        if (SeekThumbnailPolicy.prefersFfmpegFirst(source)) fallbackBackendFactory()
+        else primaryBackendFactory()
+
+    private fun secondBackendFor(source: SeekThumbnailSource): SeekFrameBackend =
+        if (SeekThumbnailPolicy.prefersFfmpegFirst(source)) primaryBackendFactory()
+        else fallbackBackendFactory()
+
+    private fun canTrySecondary(source: SeekThumbnailSource): Boolean =
+        if (SeekThumbnailPolicy.prefersFfmpegFirst(source)) true
+        else !SeekThumbnailPolicy.hasCustomAuthHeaders(source.headers)
+
     private fun openBackendOnWorkerThread(source: SeekThumbnailSource): Boolean {
         if (!usingFallbackBackend) {
-            val primary = primaryBackendFactory()
-            val ok = runCatching { primary.open(source.url, source.headers) }.getOrDefault(false)
+            val first = firstBackendFor(source)
+            val ok = runCatching { first.open(source.url, source.headers) }.getOrDefault(false)
             if (ok) {
-                activeBackend = primary
+                activeBackend = first
                 activeBackendUrl = source.url
+                Log.i(TAG, "Opened primary backend=${first.javaClass.simpleName}")
                 return true
             }
-            runCatching { primary.release() }
-            if (!canTryFallback(source)) return false
+            runCatching { first.release() }
+            if (!canTrySecondary(source)) return false
             usingFallbackBackend = true
         }
-        return openFallbackOnWorkerThread(source)
+        return openSecondaryOnWorkerThread(source)
     }
 
-    private fun openFallbackOnWorkerThread(source: SeekThumbnailSource): Boolean {
-        val fallback = fallbackBackendFactory()
-        val ok = runCatching { fallback.open(source.url, source.headers) }.getOrDefault(false)
+    private fun openSecondaryOnWorkerThread(source: SeekThumbnailSource): Boolean {
+        val second = secondBackendFor(source)
+        val ok = runCatching { second.open(source.url, source.headers) }.getOrDefault(false)
         if (ok) {
-            activeBackend = fallback
+            activeBackend = second
             activeBackendUrl = source.url
+            Log.i(TAG, "Opened secondary backend=${second.javaClass.simpleName}")
             return true
         }
-        runCatching { fallback.release() }
+        runCatching { second.release() }
         return false
     }
 
-    private fun canTryFallback(source: SeekThumbnailSource): Boolean =
-        !SeekThumbnailPolicy.hasCustomAuthHeaders(source.headers)
-
     private fun noteDecodeFailure(source: SeekThumbnailSource) {
         consecutiveFailures++
-        if (!usingFallbackBackend && canTryFallback(source)) {
+        if (!usingFallbackBackend && canTrySecondary(source)) {
             primaryFailureCount++
             if (primaryFailureCount >= PRIMARY_FAILURES_BEFORE_FALLBACK) {
                 usingFallbackBackend = true
