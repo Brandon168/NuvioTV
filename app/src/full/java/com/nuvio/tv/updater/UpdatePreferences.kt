@@ -35,6 +35,7 @@ class UpdatePreferences @Inject constructor(
     private val lastCheckAtKey = longPreferencesKey("last_check_at_ms")
     private val updateBannerEnabledKey = booleanPreferencesKey("update_banner_enabled")
     private val updateChannelKey = stringPreferencesKey("update_channel")
+    private val updateChannelManualKey = booleanPreferencesKey("update_channel_manual")
     private val autoInstallEnabledKey = booleanPreferencesKey("auto_install_enabled")
     private val downloadedTagKey = stringPreferencesKey("downloaded_release_tag")
     private val downloadedApkPathKey = stringPreferencesKey("downloaded_apk_path")
@@ -56,8 +57,11 @@ class UpdatePreferences @Inject constructor(
     }
 
     val updateChannel: Flow<UpdateChannel> = dataStore.data.map { prefs ->
-        UpdateChannel.fromStoredValue(prefs[updateChannelKey])
-            ?: UpdateChannel.defaultForVersion(BuildConfig.VERSION_NAME)
+        UpdateChannel.resolve(
+            stored = UpdateChannel.fromStoredValue(prefs[updateChannelKey]),
+            manual = prefs[updateChannelManualKey] == true,
+            versionName = BuildConfig.VERSION_NAME
+        )
     }
 
     val autoInstallEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
@@ -108,11 +112,13 @@ class UpdatePreferences @Inject constructor(
     }
 
     suspend fun getOrInitializeUpdateChannel(): UpdateChannel {
-        val defaultChannel = UpdateChannel.defaultForVersion(BuildConfig.VERSION_NAME)
-        var resolvedChannel = defaultChannel
+        var resolvedChannel = UpdateChannel.defaultForVersion(BuildConfig.VERSION_NAME)
         dataStore.edit { prefs ->
-            resolvedChannel = UpdateChannel.fromStoredValue(prefs[updateChannelKey])
-                ?: defaultChannel
+            resolvedChannel = UpdateChannel.resolve(
+                stored = UpdateChannel.fromStoredValue(prefs[updateChannelKey]),
+                manual = prefs[updateChannelManualKey] == true,
+                versionName = BuildConfig.VERSION_NAME
+            )
             prefs[updateChannelKey] = resolvedChannel.storedValue
         }
         return resolvedChannel
@@ -169,6 +175,7 @@ class UpdatePreferences @Inject constructor(
     suspend fun setUpdateChannel(channel: UpdateChannel) {
         dataStore.edit { prefs ->
             prefs[updateChannelKey] = channel.storedValue
+            prefs[updateChannelManualKey] = true
             prefs.remove(ignoredTagKey)
         }
     }
