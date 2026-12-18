@@ -240,7 +240,9 @@ object DolbyVisionBaseLayerPolicy {
         val key = if (mode != null) "${display.displayId}:${mode.modeId}:${(mode.refreshRate * 1000).toInt()}" else null
         if (key != null) {
             synchronized(hdrTypesCache) {
-                hdrTypesCache[key]?.let { return Cached(if (it.isEmpty()) null else it, cached = true) }
+                if (hdrTypesCache.containsKey(key)) {
+                    return Cached(hdrTypesCache[key], cached = true)
+                }
             }
         }
         val types = runCatching { display?.hdrCapabilities?.supportedHdrTypes }.getOrNull()
@@ -248,7 +250,7 @@ object DolbyVisionBaseLayerPolicy {
             synchronized(hdrTypesCache) {
                 // Only the last few modes are ever current (home mode, film rate, panel rate).
                 if (hdrTypesCache.size > HDR_TYPES_CACHE_MAX) hdrTypesCache.clear()
-                hdrTypesCache[key] = types ?: IntArray(0)
+                hdrTypesCache[key] = types
             }
         }
         return Cached(types, cached = false)
@@ -282,8 +284,8 @@ object DolbyVisionBaseLayerPolicy {
     private const val STARTUP_TRACE_TAG = "StartupTrace"
     private const val HDR_TYPES_CACHE_MAX = 8
 
-    /** Per display mode (see [displayHdrTypes]); an empty array caches "the display reports none". */
-    private val hdrTypesCache = HashMap<String, IntArray>()
+    /** Per display mode (see [displayHdrTypes]); null caches "unknown", empty array caches "SDR-only". */
+    private val hdrTypesCache = HashMap<String, IntArray?>()
 
     /** The device's decoder profiles, once per process (see [decoderProfiles]). */
     @Volatile

@@ -231,8 +231,10 @@ internal object WarmPlayerPool {
     }
 
     /** Logs once per reason why a warm start could not happen. */
-    fun skip(reason: String) {
-        if (loggedSkips.add(reason)) Log.i(TAG, "warm start skipped: $reason")
+    fun skip(reason: String, detail: String? = null) {
+        if (loggedSkips.add(reason)) {
+            Log.i(TAG, if (detail.isNullOrEmpty()) "warm start skipped: $reason" else "warm start skipped: $reason ($detail)")
+        }
     }
 
     /**

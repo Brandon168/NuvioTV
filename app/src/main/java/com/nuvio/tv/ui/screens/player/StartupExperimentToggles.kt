@@ -36,13 +36,15 @@ internal object StartupExperimentToggles {
     fun parse(value: String?): Boolean = value?.trim() != "0"
 
     @Volatile private var reflectionFailed = false
+    @Volatile private var systemPropertiesGet: java.lang.reflect.Method? = null
 
     @SuppressLint("PrivateApi")
     private fun systemProperty(prop: String): String? {
         if (!reflectionFailed) {
             try {
-                val get = Class.forName("android.os.SystemProperties")
+                val get = systemPropertiesGet ?: Class.forName("android.os.SystemProperties")
                     .getMethod("get", String::class.java, String::class.java)
+                    .also { systemPropertiesGet = it }
                 return get.invoke(null, prop, "") as String
             } catch (e: Throwable) {
                 reflectionFailed = true
@@ -51,7 +53,11 @@ internal object StartupExperimentToggles {
         }
         return try {
             val process = ProcessBuilder("getprop", prop).redirectErrorStream(true).start()
-            process.inputStream.bufferedReader().use { it.readText() }.also { process.waitFor() }
+            try {
+                process.inputStream.bufferedReader().use { it.readText() }.also { process.waitFor() }
+            } finally {
+                process.destroy()
+            }
         } catch (_: Exception) {
             null
         }

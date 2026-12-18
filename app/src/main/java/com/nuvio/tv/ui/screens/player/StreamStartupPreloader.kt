@@ -55,6 +55,8 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
     @Volatile var responseHeaders: Map<String, List<String>> = emptyMap()
     @Volatile var released = false
         private set
+    /** True once a player claimed this preload; its retirement is then owned by [StreamStartupPreloader.claim]. */
+    @Volatile var claimed = false
     @Volatile var job: Job? = null
     /** True when this preload was warmed at a resume point (the only warm case with a dwell risk). */
     @Volatile var resumeStart = false
@@ -67,7 +69,6 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
     private var live: DataSource? = null
     private var livePosition = -1L
     private var prewarming = false
-    private val skipBuffer = ByteArray(64 * 1024)
 
     fun markReady() = ready.countDown()
 
@@ -95,15 +96,19 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
         return ranges.firstOrNull { it.contains(position) }
     }
 
-    @Synchronized
     fun setLive(source: DataSource, position: Long) {
-        if (released) {
-            closeQuietly(source)
-            return
+        val replaced = synchronized(this) {
+            if (released) {
+                source
+            } else {
+                val previous = live
+                live = source
+                livePosition = position
+                connectionAt = position
+                previous
+            }
         }
-        live = source
-        livePosition = position
-        connectionAt = position
+        replaced?.let(::closeQuietly)
     }
 
     /** Takes the connection [StreamStartupPreloader.prewarm] opened ahead of the player's read. */
@@ -133,25 +138,31 @@ internal class StreamStartupPreload(val key: String, val owner: String, val url:
      * where it stands or a little ahead of it (the bytes in between are dropped, no round trip).
      * Null when it stands behind [position], too far ahead, or is gone.
      */
-    @Synchronized
     fun takeLive(position: Long): DataSource? {
-        val source = live ?: return null
-        if (position < livePosition || position - livePosition > LIVE_FORWARD_SLACK_BYTES) return null
-        var skipped = position - livePosition
-        while (skipped > 0L) {
-            val read = try {
-                source.read(skipBuffer, 0, minOf(skipped, skipBuffer.size.toLong()).toInt())
-            } catch (_: IOException) {
-                C.RESULT_END_OF_INPUT
-            }
-            if (read == C.RESULT_END_OF_INPUT) {
-                closeQuietly(source)
-                live = null
-                return null
-            }
-            skipped -= read
+        val taken: Pair<DataSource, Long> = synchronized(this) {
+            val source = live ?: return null
+            if (position < livePosition || position - livePosition > LIVE_FORWARD_SLACK_BYTES) return null
+            val skipped = position - livePosition
+            live = null
+            source to skipped
         }
-        live = null
+        val source = taken.first
+        var skipped = taken.second
+        if (skipped > 0L) {
+            val skipBuffer = ByteArray(minOf(skipped, 64L * 1024).toInt())
+            while (skipped > 0L) {
+                val read = try {
+                    source.read(skipBuffer, 0, minOf(skipped, skipBuffer.size.toLong()).toInt())
+                } catch (_: IOException) {
+                    C.RESULT_END_OF_INPUT
+                }
+                if (read <= 0) {
+                    closeQuietly(source)
+                    return null
+                }
+                skipped -= read
+            }
+        }
         return source
     }
 
@@ -255,6 +266,21 @@ internal object StreamStartupPreloader {
         released.release()
     }
 
+    private fun releaseIfCurrent(preload: StreamStartupPreload) {
+        val removed = synchronized(this) {
+            if (current === preload) {
+                current = null
+                true
+            } else {
+                false
+            }
+        }
+        if (removed) {
+            Log.d(PRELOAD_TAG, "released unused preload for ${preload.owner}")
+            preload.release()
+        }
+    }
+
     /** The preload [owner]'s focus started, if it is still held. */
     fun preloadFor(owner: String): StreamStartupPreload? = synchronized(this) {
         current?.takeIf { it.owner == owner && !it.released }
@@ -276,6 +302,7 @@ internal object StreamStartupPreloader {
                 return null
             }
             current = null
+            candidate.claimed = true
             candidate
         }
         Log.i(PRELOAD_TAG, "player claimed preload for ${preload.owner}")
@@ -457,14 +484,16 @@ internal object StreamStartupPreloader {
                 preload.markSettled()
             } else {
                 preload.release()
-                release(preload.owner)
+                releaseIfCurrent(preload)
                 return
             }
         }
         delay(LIVE_MAX_IDLE_MS)
+        if (preload.claimed) return
         preload.dropLive()
         delay(UNCLAIMED_MAX_MS)
-        release(preload.owner)
+        if (preload.claimed) return
+        releaseIfCurrent(preload)
     }
 
     /**
@@ -648,7 +677,7 @@ internal object StreamStartupPreloader {
         while (filled < length) {
             if (preload.released) throw CancellationException("preload released")
             val read = source.read(buffer, filled, length - filled)
-            if (read == C.RESULT_END_OF_INPUT) break
+            if (read <= 0) break
             filled += read
         }
         val bytes = if (filled == length) buffer else buffer.copyOf(filled)
@@ -736,7 +765,7 @@ internal class PreloadedStartDataSource(
         )
         return when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
-            preload.totalLength != C.LENGTH_UNSET.toLong() -> preload.totalLength - dataSpec.position
+            preload.totalLength != C.LENGTH_UNSET.toLong() -> (preload.totalLength - dataSpec.position).coerceAtLeast(0L)
             else -> C.LENGTH_UNSET.toLong()
         }
     }

@@ -262,7 +262,8 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
         if (!settled) {
             // Says whether the preload's probe never settled or the preload was released under us.
             WarmPlayerPool.skip(
-                "preload_not_settled after ${android.os.SystemClock.elapsedRealtime() - waitedAt}ms"
+                "preload_not_settled",
+                "after ${android.os.SystemClock.elapsedRealtime() - waitedAt}ms"
             )
             return
         }
@@ -283,6 +284,20 @@ internal class ContinueWatchingStreamPrefetchViewModel @Inject constructor(
             filename = filename,
             settings = settings
         )
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        lastFocusedVideoId?.let {
+            StreamStartupPreloader.release(it)
+            WarmPlayerPool.release(owner = it, reason = "vm_cleared")
+        }
+        pendingReleaseVideoId?.let {
+            StreamStartupPreloader.release(it)
+            WarmPlayerPool.release(owner = it, reason = "vm_cleared")
+        }
+        lastFocusedVideoId = null
+        pendingReleaseVideoId = null
     }
 
     private companion object {
