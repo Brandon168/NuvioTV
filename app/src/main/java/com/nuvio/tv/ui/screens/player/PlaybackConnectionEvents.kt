@@ -116,6 +116,15 @@ internal class PlaybackConnectionEventListener(
         code = response.code
         if (!response.isRedirect) {
             PlaybackConnectionEvents.setResolvedHost(response.request.url.host)
+            if (response.isSuccessful) {
+                StreamStartResponses.record(
+                    requestUrl = call.request().url.toString(),
+                    finalUrl = response.request.url.toString(),
+                    statusCode = response.code,
+                    contentRange = response.header("Content-Range"),
+                    contentLength = response.header("Content-Length")
+                )
+            }
         }
     }
 

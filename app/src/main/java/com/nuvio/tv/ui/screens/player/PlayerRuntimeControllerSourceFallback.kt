@@ -75,12 +75,20 @@ internal fun PlayerRuntimeController.showErrorUnlessSourceFallback(errorMessage:
  *
  * Returns `true` when a fallback was started and the error must not be shown yet.
  */
-internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(errorMessage: String): Boolean {
+internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(
+    errorMessage: String,
+    error: androidx.media3.common.PlaybackException? = null
+): Boolean {
     if (sourceFallbackJob?.isActive == true) return true
-    if (!streamAutoPlayFallbackActive || autoSwitchInternalPlayerOnErrorEnabled) return false
+    // Family fork: a stream the user picked falls back too, to the next one below it in the list.
+    if (!sourceFallbackOnFailureActive || autoSwitchInternalPlayerOnErrorEnabled) return false
     if (hasRenderedFirstFrame && !tunneledFirstFrameAssumed) return false
+    // Family fork: the same URL gets its own retries first; a blip must not swap the release.
+    if (error != null && sameUrlRetryLeft(error)) return false
     val failedUrl = currentStreamUrl
-    if (failedUrl.isBlank() || failedUrl != autoSelectedSourceUrl) return false
+    if (failedUrl.isBlank() || failedUrl.startsWith("torrent://") || isServerStream) return false
+    if (contentType.equals("cloud", ignoreCase = true)) return false
+    val autoSelected = streamAutoPlayFallbackActive && failedUrl == autoSelectedSourceUrl
     if (sourceFallbackAttempts >= streamAutoPlayFallbackMaxSources) {
         // The last source tried was saved for reuse when it started playing, but it failed.
         streamCacheKey?.let { key -> scope.launch { streamLinkCacheDataStore.remove(key) } }
@@ -94,9 +102,14 @@ internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(errorMess
     sourceFallbackTriedKeys += "url:$failedUrl"
     val season = currentSeason
     val episode = currentEpisode
+    val failedFilename = currentFilename
+    val failedVideoSize = currentVideoSize
 
     sourceFallbackJob = scope.launch {
         showRecoveryOverlay()
+        val tryingMessage = context.getString(R.string.player_trying_another_source)
+        setLoadingStatus("source_fallback", tryingMessage, showOverlay = true)
+        android.widget.Toast.makeText(context, tryingMessage, android.widget.Toast.LENGTH_SHORT).show()
         // Joins the shared source search, so results the stream screen already found are reused.
         loadSourceStreams(forceRefresh = false)
         val settings = playerSettingsDataStore.playerSettings.first()
@@ -105,14 +118,31 @@ internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(errorMess
         var polls = 0
         while (sourceFallbackAttempts < streamAutoPlayFallbackMaxSources) {
             val sources = _uiState.value
-            val next = nextSourceFallbackCandidate(
-                streams = sources.sourceAllStreams,
-                settings = settings,
-                installedAddonNames = installedAddonNames,
-                triedKeys = sourceFallbackTriedKeys,
-                failedAddonName = failedAddonName,
-                failedInfoHash = failedInfoHash
+            val candidates = sources.sourceAllStreams.withoutFailedRelease(
+                failedUrl = failedUrl,
+                failedInfoHash = failedInfoHash,
+                failedFilename = failedFilename,
+                failedVideoSize = failedVideoSize
             )
+            val next = if (autoSelected) {
+                nextSourceFallbackCandidate(
+                    streams = candidates,
+                    settings = settings,
+                    installedAddonNames = installedAddonNames,
+                    triedKeys = sourceFallbackTriedKeys,
+                    failedAddonName = failedAddonName,
+                    failedInfoHash = failedInfoHash
+                )
+            } else {
+                nextStreamBelowPick(
+                    streams = sources.sourceAllStreams,
+                    candidates = candidates,
+                    triedKeys = sourceFallbackTriedKeys,
+                    failedUrl = failedUrl,
+                    failedAddonName = failedAddonName,
+                    failedInfoHash = failedInfoHash
+                )
+            }
             if (next == null) {
                 val searchDone = !sources.isLoadingSourceStreams &&
                     (sources.sourceAllStreams.isNotEmpty() || sources.sourceStreamsError != null)
@@ -136,7 +166,7 @@ internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(errorMess
                 "Source failed to start, falling back to ${playable.name ?: playable.addonName} from ${playable.addonName}"
             )
             switchToSourceStream(playable)
-            autoSelectedSourceUrl = currentStreamUrl
+            if (autoSelected) autoSelectedSourceUrl = currentStreamUrl
             sourceFallbackTriedKeys += "url:$currentStreamUrl"
             return@launch
         }
@@ -188,3 +218,47 @@ internal fun Stream.sourceFallbackKey(): String =
     getEffectiveInfoHash()?.lowercase()?.let { hash -> "torrent:$addonName:$hash:${getEffectiveFileIdx() ?: -1}" }
         ?: getStreamUrl()?.let { url -> "url:$url" }
         ?: "meta:$addonName:${name.orEmpty()}:${description.orEmpty()}"
+
+/**
+ * Family fork: [this] without other copies of the release that failed: the same URL, the same
+ * torrent from any add-on, or the same file (name and size as the add-ons announce them).
+ */
+internal fun List<Stream>.withoutFailedRelease(
+    failedUrl: String,
+    failedInfoHash: String?,
+    failedFilename: String?,
+    failedVideoSize: Long?
+): List<Stream> = filterNot { stream ->
+    stream.getStreamUrl() == failedUrl ||
+        (!failedInfoHash.isNullOrBlank() && stream.getEffectiveInfoHash().equals(failedInfoHash, ignoreCase = true)) ||
+        (!failedFilename.isNullOrBlank() &&
+            stream.behaviorHints?.filename.equals(failedFilename, ignoreCase = true) &&
+            (failedVideoSize == null || stream.behaviorHints?.videoSize == null ||
+                stream.behaviorHints?.videoSize == failedVideoSize))
+}
+
+/**
+ * Family fork: for a stream the user picked, the next one to try is the first of [candidates]
+ * listed below the lowest stream already tried in [streams] (the pick itself at first). A pick the
+ * list no longer holds starts from the top.
+ */
+internal fun nextStreamBelowPick(
+    streams: List<Stream>,
+    candidates: List<Stream>,
+    triedKeys: Set<String>,
+    failedUrl: String,
+    failedAddonName: String?,
+    failedInfoHash: String?
+): Stream? {
+    val lowestTried = streams.indexOfLast { stream ->
+        stream.sourceFallbackKey() in triedKeys ||
+            stream.getStreamUrl()?.let { url -> url == failedUrl || "url:$url" in triedKeys } == true ||
+            (!failedInfoHash.isNullOrBlank() && stream.addonName == failedAddonName &&
+                stream.getEffectiveInfoHash().equals(failedInfoHash, ignoreCase = true))
+    }
+    val allowed = candidates.toSet()
+    return streams.drop(lowestTried + 1).firstOrNull { stream ->
+        stream in allowed && stream.sourceFallbackKey() !in triedKeys &&
+            stream.getStreamUrl()?.let { url -> "url:$url" in triedKeys } != true
+    }
+}

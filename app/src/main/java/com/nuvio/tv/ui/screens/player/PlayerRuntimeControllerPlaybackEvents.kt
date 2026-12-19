@@ -2167,6 +2167,7 @@ fun PlayerRuntimeController.onEvent(
         }
         is PlayerEvent.OnSourceStreamSelected -> {
             beginStreamFallbackSession(event.stream, _uiState.value.sourceFilteredStreams.ifEmpty { _uiState.value.sourceAllStreams })
+            restartSourceFallback(playbackUrl = "", autoSelection = null)
             switchToSourceStream(event.stream)
         }
         PlayerEvent.OnDismissTransientOverlay -> {
