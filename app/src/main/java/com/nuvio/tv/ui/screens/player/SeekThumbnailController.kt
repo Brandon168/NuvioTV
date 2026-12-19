@@ -153,8 +153,10 @@ internal object SeekThumbnailPolicy {
  * - Always tries hardware-accelerated [MediaMetadataRetriever] first (with pooled HTTP Range
  *   reads and native HDR-to-SDR tone-mapping) for all containers, keeping software FFmpeg
  *   [NextLibMediaInfoBackend] strictly as a <=1080p fallback.
- * - Supports silent header/index prewarming after playback is stable (zero decoder allocation),
- *   caches every completed frame in a bounded LRU, and releases the extractor when idle unless
+ * - Prewarms in the background once playback is stable: opens the extractor and decodes one
+ *   frame at the playback position, so the extractor's one-time keyframe walk (15 s on a real
+ *   4K MKV) is paid before the first scrub, not during it.
+ * - Caches every completed frame in a bounded LRU, and releases the extractor when idle unless
  *   it is connection-less ([SeekFrameBackend.releaseWhenIdle]).
  */
 internal class SeekThumbnailController(
@@ -164,6 +166,9 @@ internal class SeekThumbnailController(
     private val idleReleaseMs: Long = 25_000L,
     private val openTimeoutMs: Long = 10_000L,
     private val frameTimeoutMs: Long = 8_000L,
+    // First frame of a newly opened backend (the prewarm's, or a scrub that beat it): it also
+    // pays the extractor's one-time keyframe walk, which grows with the file's bitrate.
+    private val coldDecodeTimeoutMs: Long = 60_000L,
     cacheCapacity: Int = SeekThumbnailPolicy.defaultCacheCapacity()
 ) {
     companion object {
@@ -180,7 +185,8 @@ internal class SeekThumbnailController(
 
     private data class PendingPrewarm(
         val gen: Long,
-        val source: SeekThumbnailSource
+        val source: SeekThumbnailSource,
+        val bucketMs: Long
     )
 
     private val _uiState = MutableStateFlow(SeekThumbnailUiState())
@@ -221,15 +227,19 @@ internal class SeekThumbnailController(
     @Volatile
     private var activeBackendUrl: String? = null
     // False until the open backend has produced a frame: the first one also pays the extractor's
-    // one-time keyframe walk, so it gets the open allowance on top of the frame timeout.
+    // one-time keyframe walk, so it gets the open allowance plus coldDecodeTimeoutMs.
     @Volatile
     private var backendHasDecoded: Boolean = false
+    // Stream key whose prewarm frame failed or timed out: not tried again for this stream, and
+    // never counted as a decode failure.
+    @Volatile
+    private var prewarmGaveUpKey: String? = null
     private var backendSessionUrl: String? = null
     private var usingFallbackBackend: Boolean = false
     private var primaryFailureCount: Int = 0
     private var consecutiveFailures: Int = 0
 
-    fun prewarm(source: SeekThumbnailSource, enabled: Boolean) {
+    fun prewarm(source: SeekThumbnailSource, positionMs: Long, enabled: Boolean) {
         if (!enabled || !SeekThumbnailPolicy.isEligible(source)) return
         val sourceKey = "${source.url}|${source.durationMs}"
         if (activeSourceKey != sourceKey) {
@@ -237,8 +247,13 @@ internal class SeekThumbnailController(
         } else {
             activeSource = source
         }
-        if (streamUnsupported || activeBackendUrl == source.url) return
-        pendingPrewarm.set(PendingPrewarm(sessionGeneration.get(), source))
+        if (streamUnsupported || prewarmGaveUpKey == sourceKey) return
+        if (activeBackendUrl == source.url && backendHasDecoded) return
+        val bucketMs = SeekThumbnailPolicy.bucketMsFor(
+            positionMs.coerceIn(0L, source.durationMs),
+            source.durationMs
+        )
+        pendingPrewarm.set(PendingPrewarm(sessionGeneration.get(), source, bucketMs))
         ensureDecodeLoop()
         decodeSignal.trySend(Unit)
     }
@@ -337,6 +352,7 @@ internal class SeekThumbnailController(
         activeSourceKey = sourceKey
         activeSource = source
         streamUnsupported = false
+        prewarmGaveUpKey = null
         clearCache()
         submitCleanupOnExecutor()
     }
@@ -413,26 +429,37 @@ internal class SeekThumbnailController(
 
     private fun processPrewarmRequest(req: PendingPrewarm) {
         if (sessionGeneration.get() != req.gen || streamUnsupported) return
-        if (activeBackendUrl == req.source.url) return
+        if (activeBackendUrl == req.source.url && backendHasDecoded) return
 
+        // The decode loop waits here, so a scrub that arrives during the warm-up is served by
+        // the same extractor right after it (latest position only), never by a second walk.
         val exec = getOrCreateExecutor()
-        val future = exec.submit(Callable<Boolean> {
-            if (sessionGeneration.get() != req.gen || streamUnsupported) return@Callable false
-            prewarmOnWorkerThread(req.source)
+        val future = exec.submit(Callable<Bitmap?> {
+            if (sessionGeneration.get() != req.gen || streamUnsupported) return@Callable null
+            prewarmOnWorkerThread(req.source, req.bucketMs)
         })
-        try {
-            future.get(openTimeoutMs, TimeUnit.MILLISECONDS)
+        val frame = try {
+            future.get(openTimeoutMs + coldDecodeTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             future.cancel(true)
             if (sessionGeneration.get() == req.gen) {
                 Log.w(TAG, "Thumbnail prewarm timed out; resetting worker")
                 replaceHungExecutor()
             }
+            null
         } catch (_: InterruptedException) {
             future.cancel(true)
             Thread.currentThread().interrupt()
+            return
         } catch (t: Throwable) {
             Log.w(TAG, "Thumbnail prewarm failed: ${t.message}")
+            null
+        }
+        if (sessionGeneration.get() != req.gen) return
+        if (frame != null) {
+            putCachedBitmap(req.bucketMs, frame)
+        } else if (!backendHasDecoded) {
+            prewarmGaveUpKey = "${req.source.url}|${req.source.durationMs}"
         }
     }
 
@@ -455,7 +482,7 @@ internal class SeekThumbnailController(
     ): Bitmap? {
         val exec = getOrCreateExecutor()
         val warm = activeBackendUrl == source.url && backendHasDecoded
-        val timeout = if (warm) frameTimeoutMs else openTimeoutMs + frameTimeoutMs
+        val timeout = if (warm) frameTimeoutMs else openTimeoutMs + coldDecodeTimeoutMs
         val future = exec.submit(Callable<Bitmap?> {
             if (sessionGeneration.get() != gen) return@Callable null
             decodeOnWorkerThread(source, bucketMs)
@@ -483,8 +510,9 @@ internal class SeekThumbnailController(
         }
     }
 
-    private fun prewarmOnWorkerThread(source: SeekThumbnailSource): Boolean {
-        if (streamUnsupported) return false
+    /** Opens the backend and decodes one frame. A failure here is not a decode failure. */
+    private fun prewarmOnWorkerThread(source: SeekThumbnailSource, bucketMs: Long): Bitmap? {
+        if (streamUnsupported) return null
         if (backendSessionUrl != source.url) {
             releaseBackendOnWorkerThread()
             backendSessionUrl = source.url
@@ -492,14 +520,34 @@ internal class SeekThumbnailController(
             primaryFailureCount = 0
             consecutiveFailures = 0
         }
-        if (activeBackend != null && activeBackendUrl == source.url) return true
-        val startedAt = System.nanoTime()
-        val opened = openBackendOnWorkerThread(source)
-        if (opened) {
+        if (activeBackend == null || activeBackendUrl != source.url) {
+            val startedAt = System.nanoTime()
+            if (!openBackendOnWorkerThread(source)) return null
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
             Log.i(TAG, "Prewarmed backend=${activeBackend?.name} in ${elapsedMs}ms")
         }
-        return opened
+        if (backendHasDecoded) return null
+        val backend = activeBackend ?: return null
+        val decodeStartedAt = System.nanoTime()
+        val frame = runCatching {
+            backend.extractFrame(bucketMs, SEEK_THUMBNAIL_MAX_WIDTH, SEEK_THUMBNAIL_MAX_HEIGHT)
+        }.getOrNull()
+        if (isAbandonedWorker()) {
+            runCatching { backend.release() }
+            return null
+        }
+        val decodeMs = (System.nanoTime() - decodeStartedAt) / 1_000_000L
+        if (frame == null) {
+            Log.w(TAG, "Prewarm decode returned no frame after ${decodeMs}ms (backend=${backend.name})")
+            return null
+        }
+        Log.i(
+            TAG,
+            "Prewarm decoded in ${decodeMs}ms (${frame.width}x${frame.height} at ${bucketMs}ms, " +
+                "backend=${backend.name})"
+        )
+        backendHasDecoded = true
+        return frame
     }
 
     private fun decodeOnWorkerThread(source: SeekThumbnailSource, bucketMs: Long): Bitmap? {
