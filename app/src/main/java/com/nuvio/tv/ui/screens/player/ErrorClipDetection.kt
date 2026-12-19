@@ -20,6 +20,9 @@ internal data class StreamStartResponse(
 internal object StreamStartResponses {
     private const val MAX_ENTRIES = 32
 
+    /** Stands in for an HTTP status when nobody answered at the address. */
+    const val STATUS_UNREACHABLE = 599
+
     private val entries = object : LinkedHashMap<String, StreamStartResponse>(MAX_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamStartResponse>): Boolean =
             size > MAX_ENTRIES
