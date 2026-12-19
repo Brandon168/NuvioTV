@@ -650,6 +650,10 @@ class PlayerRuntimeController(
     internal var currentInternalPlayerEngine: InternalPlayerEngine = InternalPlayerEngine.EXOPLAYER
     internal var streamAutoPlayModeSetting: StreamAutoPlayMode = StreamAutoPlayMode.MANUAL
     internal var streamAutoPlayFallbackActive: Boolean = false
+    /** Family fork: also covers a stream the user picked; see [tryFallbackToNextSourceAfterError]. */
+    internal var sourceFallbackOnFailureActive: Boolean = false
+    internal var errorClipCheckedUrl: String? = null
+    internal var errorClipHandledUrl: String? = null
     internal var streamAutoPlayFallbackMaxSources: Int = PlayerSettings.DEFAULT_SOURCE_FALLBACK_MAX_SOURCES
     internal var streamAutoPlayFallbackStartupTimeoutSeconds: Int =
         PlayerSettings.DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS
