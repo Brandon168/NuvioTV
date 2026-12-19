@@ -124,6 +124,8 @@ internal class PlaybackConnectionEventListener(
                     contentRange = response.header("Content-Range"),
                     contentLength = response.header("Content-Length")
                 )
+            } else {
+                StreamStartResponses.recordRefused(call.request().url.toString(), response.code)
             }
         }
     }
