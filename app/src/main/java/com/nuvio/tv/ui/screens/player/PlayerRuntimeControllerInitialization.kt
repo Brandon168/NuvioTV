@@ -1280,6 +1280,7 @@ internal fun PlayerRuntimeController.initializePlayer(
 
                     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                         if (isReleasingPlayer) return
+                        if (maybeFallBackFromErrorClip(this@apply, mediaKnown = false)) return
                         if (pendingResumeProgress?.isPercentOnlyResume() == true && duration > 0L) {
                             tryApplyPendingResumeProgress(this@apply)
                         }
@@ -1287,6 +1288,8 @@ internal fun PlayerRuntimeController.initializePlayer(
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (isReleasingPlayer) return
+                        if (playbackState == Player.STATE_READY &&
+                            maybeFallBackFromErrorClip(this@apply, mediaKnown = true)) return
                         logScrobbleDiagnostic(
                             "exo_playback_state",
                             "playbackState=$playbackState playWhenReady=$playWhenReady isPlaying=$isPlaying " +
@@ -1808,7 +1811,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         if (tryRefreshExpiredLinkAfterError(detailedError)) {
                             return
                         }
-                        if (tryFallbackToNextSourceAfterError(detailedError)) {
+                        if (tryFallbackToNextSourceAfterError(detailedError, error)) {
                             return
                         }
 
@@ -2291,6 +2294,8 @@ internal fun PlayerRuntimeController.resetLoadingOverlayForNewStream() {
         progress = null
     )
     hasRenderedFirstFrame = false
+    errorClipCheckedUrl = null
+    errorClipHandledUrl = null
     heldPercentResumeFrameRelease = null
     tunneledFirstFrameAssumed = false
     endDetectionArmed = false

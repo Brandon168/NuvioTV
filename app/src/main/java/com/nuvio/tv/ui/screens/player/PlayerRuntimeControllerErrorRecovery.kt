@@ -122,6 +122,10 @@ internal fun isRetryablePlaybackError(error: PlaybackException): Boolean {
 }
 
 /** HTTP statuses a retry of the same request gets again, so retrying only delays the error. */
+/** Family fork: whether [attemptAutoRetry] would still retry the same URL for [error]. */
+internal fun PlayerRuntimeController.sameUrlRetryLeft(error: PlaybackException): Boolean =
+    isRetryablePlaybackError(error) && errorRetryCount < MAX_AUTO_RETRIES
+
 internal fun isPermanentHttpStatus(code: Int): Boolean =
     code == 400 || code == 401 || code == 403 || code == 404 || code == 410 || code == 426
 
@@ -577,7 +581,7 @@ internal fun PlayerRuntimeController.tryParsingErrorProbeFallback(
             if (tryRefreshExpiredLinkAfterError(detailedError)) {
                 return@launch
             }
-            if (tryFallbackToNextSourceAfterError(detailedError)) {
+            if (tryFallbackToNextSourceAfterError(detailedError, error)) {
                 return@launch
             }
             if (maybeAutoSwitchInternalPlayerOnStartupError(detailedError = detailedError, allowEngineFailover = allowEngineFailover)) {
