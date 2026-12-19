@@ -830,6 +830,8 @@
     <string name="autoplay_fallback_startup_timeout_sub">How long to wait for a source to start before trying the next one.</string>
     <string name="autoplay_fallback_startup_timeout_value">%1$ds</string>
     <string name="autoplay_fallback_next_source_blocked_by_engine_switch">Turn off auto-switch engine on startup error to use this.</string>
+    <string name="player_trying_another_source">That source didn\'t start. Trying another source…</string>
+    <string name="player_error_source_unavailable_clip">This source is unavailable: it answered with an error clip instead of the video.</string>
     <string name="player_error_source_startup_timeout">The source did not start within %1$d seconds.</string>
     <string name="playback_release_decoder_on_background">Release decoder in background</string>
     <string name="playback_release_decoder_on_background_sub">Free the video decoder when Nuvio goes to the background. Turn on if playback fails with a decoder error after returning to the app. The player reloads on return, also after the screensaver</string>
