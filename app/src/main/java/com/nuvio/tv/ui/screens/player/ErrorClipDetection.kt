@@ -25,8 +25,25 @@ internal object StreamStartResponses {
             size > MAX_ENTRIES
     }
 
+    /** Playback URLs whose last answer was an HTTP error, with its status. */
+    private val refused = object : LinkedHashMap<String, Int>(MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>): Boolean = size > MAX_ENTRIES
+    }
+
+    /** An HTTP error answer for [requestUrl]; 416 is about the range asked for, not the source. */
+    @Synchronized
+    fun recordRefused(requestUrl: String, statusCode: Int) {
+        if (statusCode >= 400 && statusCode != 416) refused[requestUrl] = statusCode
+    }
+
+    /** The HTTP error status [url] last answered with, or null when it last answered with a body. */
+    @Synchronized
+    fun refusedStatus(url: String): Int? =
+        refused[url] ?: url.toHttpUrlOrNull()?.toString()?.let { refused[it] }
+
     @Synchronized
     fun record(requestUrl: String, finalUrl: String, statusCode: Int, contentRange: String?, contentLength: String?) {
+        refused.remove(requestUrl)
         entries[requestUrl] = StreamStartResponse(
             finalUrl = finalUrl,
             redirected = finalUrl != requestUrl,
@@ -40,7 +57,10 @@ internal object StreamStartResponses {
         entries[url] ?: url.toHttpUrlOrNull()?.toString()?.let { entries[it] }
 
     @Synchronized
-    fun clear() = entries.clear()
+    fun clear() {
+        entries.clear()
+        refused.clear()
+    }
 
     internal fun totalBytes(statusCode: Int, contentRange: String?, contentLength: String?): Long {
         contentRange?.substringAfterLast('/', "")?.trim()?.toLongOrNull()?.let { return it }

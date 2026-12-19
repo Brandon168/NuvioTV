@@ -29,6 +29,18 @@ class ErrorClipDetectionTest {
     }
 
     @Test
+    fun anHttpErrorAnswerIsRememberedUntilTheUrlAnswersWithABody() {
+        StreamStartResponses.clear()
+        StreamStartResponses.recordRefused(playback, 502)
+        assertEquals(502, StreamStartResponses.refusedStatus(playback))
+        StreamStartResponses.recordRefused("https://aio.example.org/other.mkv", 416)
+        assertNull(StreamStartResponses.refusedStatus("https://aio.example.org/other.mkv"))
+        StreamStartResponses.record(playback, playback, 206, "bytes 0-1/4000000000", "2")
+        assertNull(StreamStartResponses.refusedStatus(playback))
+        StreamStartResponses.clear()
+    }
+
+    @Test
     fun everyClipTheFamilyServerAnswersWithIsAClip() {
         val names = listOf(
             "downloading", "429", "download_failed", "500", "401", "403", "no_matching_file", "payment_required",
