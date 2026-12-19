@@ -9,14 +9,29 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 class SeekThumbnailControllerTest {
+
+    private fun fakeBitmap(w: Int = 320, h: Int = 180): Bitmap = mockk<Bitmap>(relaxed = true).apply {
+        every { isRecycled } returns false
+        every { width } returns w
+        every { height } returns h
+    }
 
     @Test
     fun `eligibility accepts progressive http and file streams and rejects live, hls, dash, torrent and drm`() {
@@ -49,22 +64,20 @@ class SeekThumbnailControllerTest {
 
     @Test
     fun `falls back to secondary decoder when primary cannot open and serves cached buckets immediately`() = runBlocking {
-        val fakeBitmap = mockk<Bitmap>(relaxed = true).apply {
-            every { isRecycled } returns false
-            every { width } returns 320
-            every { height } returns 180
-        }
+        val bmp = fakeBitmap()
         var fallbackExtracts = 0
         val failingPrimary = object : SeekFrameBackend {
+            override val name: String = "FakePrimary"
             override fun open(url: String, headers: Map<String, String>): Boolean = false
             override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? = null
             override fun release() {}
         }
         val workingFallback = object : SeekFrameBackend {
+            override val name: String = "FakeFallback"
             override fun open(url: String, headers: Map<String, String>): Boolean = true
             override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
                 fallbackExtracts++
-                return fakeBitmap
+                return bmp
             }
             override fun release() {}
         }
@@ -74,17 +87,19 @@ class SeekThumbnailControllerTest {
             scope = scope,
             primaryBackendFactory = { failingPrimary },
             fallbackBackendFactory = { workingFallback },
-            debounceMs = 0L,
             idleReleaseMs = 0L
         )
         try {
-            val mp4Source = SeekThumbnailSource(url = "https://cdn.example.com/film.mp4", durationMs = 3_600_000L)
-            assertFalse(SeekThumbnailPolicy.prefersFfmpegFirst(mp4Source))
-            assertTrue(SeekThumbnailPolicy.prefersFfmpegFirst(mp4Source.copy(url = "https://cdn.example.com/film.mkv")))
+            val mp4Source = SeekThumbnailSource(
+                url = "https://cdn.example.com/film.mp4",
+                durationMs = 3_600_000L,
+                videoWidth = 1920,
+                videoHeight = 1080
+            )
             controller.requestPreview(mp4Source, positionMs = 122_000L, enabled = true)
 
             repeat(40) {
-                if (controller.uiState.value.bitmap != null) return@repeat
+                if (controller.uiState.value.bitmap != null && !controller.uiState.value.isLoading) return@repeat
                 delay(25L)
             }
             assertNotNull(controller.uiState.value.bitmap)
@@ -107,18 +122,15 @@ class SeekThumbnailControllerTest {
 
     @Test
     fun `repeated requests in the same in-flight bucket coalesce into one decode`() = runBlocking {
-        val fakeBitmap = mockk<Bitmap>(relaxed = true).apply {
-            every { isRecycled } returns false
-            every { width } returns 320
-            every { height } returns 180
-        }
-        var extracts = 0
+        val bmp = fakeBitmap()
+        val extracts = AtomicInteger(0)
         val slowBackend = object : SeekFrameBackend {
+            override val name: String = "FakeSlow"
             override fun open(url: String, headers: Map<String, String>): Boolean = true
             override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
-                extracts++
+                extracts.incrementAndGet()
                 Thread.sleep(150L)
-                return fakeBitmap
+                return bmp
             }
             override fun release() {}
         }
@@ -128,7 +140,6 @@ class SeekThumbnailControllerTest {
             scope = scope,
             primaryBackendFactory = { slowBackend },
             fallbackBackendFactory = { slowBackend },
-            debounceMs = 0L,
             idleReleaseMs = 0L
         )
         try {
@@ -140,15 +151,490 @@ class SeekThumbnailControllerTest {
             controller.requestPreview(source, positionMs = 122_000L, enabled = true)
 
             repeat(40) {
-                if (controller.uiState.value.bitmap != null) return@repeat
+                if (controller.uiState.value.bitmap != null && !controller.uiState.value.isLoading) return@repeat
                 delay(25L)
             }
             assertNotNull(controller.uiState.value.bitmap)
             assertEquals(122_000L, controller.uiState.value.positionMs)
-            assertEquals(1, extracts)
+            assertEquals(1, extracts.get())
         } finally {
             controller.release()
             scope.cancel()
+        }
+    }
+
+    /**
+     * Regression for Master TV logcat bugs #1 (debounce starvation while holding) and #3
+     * (un-cancellable future.get() cascade tripping streamUnsupported after 3 stale timeouts).
+     */
+    @Test
+    fun `rapid scrub bucket changes while decode is in flight do not starve decode or trip circuit breaker`() = runBlocking {
+        val decodedBuckets = CopyOnWriteArrayList<Long>()
+        val openCount = AtomicInteger(0)
+        val backend = object : SeekFrameBackend {
+            override val name: String = "MediaMetadataRetriever"
+            override fun open(url: String, headers: Map<String, String>): Boolean {
+                openCount.incrementAndGet()
+                return true
+            }
+            override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
+                Thread.sleep(180L)
+                decodedBuckets.add(timeMs)
+                return fakeBitmap()
+            }
+            override fun release() {}
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val controller = SeekThumbnailController(
+            scope = scope,
+            primaryBackendFactory = { backend },
+            fallbackBackendFactory = { backend },
+            idleReleaseMs = 0L,
+            openTimeoutMs = 1_500L,
+            frameTimeoutMs = 1_000L
+        )
+        try {
+            val source = SeekThumbnailSource(
+                url = "https://cdn.example.com/4k-movie.mkv",
+                durationMs = 7_200_000L,
+                videoWidth = 3840,
+                videoHeight = 2160
+            )
+            // Simulate holding DPAD_RIGHT: 12 ticks jumping 10s each every 25ms (total 275ms > 180ms decode).
+            for (i in 1..12) {
+                controller.requestPreview(source, positionMs = i * 10_000L, enabled = true)
+                delay(25L)
+            }
+
+            repeat(60) {
+                if (controller.uiState.value.bitmap != null && !controller.uiState.value.isLoading) return@repeat
+                delay(25L)
+            }
+
+            assertNotNull("Frame should be rendered after holding scrub", controller.uiState.value.bitmap)
+            assertFalse(controller.uiState.value.isLoading)
+            assertEquals(120_000L, controller.uiState.value.positionMs)
+            assertEquals("Backend must only be opened once (no hung-executor resets)", 1, openCount.get())
+            assertTrue("First bucket must start immediately without starvation", decodedBuckets.contains(10_000L))
+            assertEquals("Final bucket must be decoded last", 120_000L, decodedBuckets.last())
+            assertTrue(
+                "Intermediate buckets should be conflated (got ${decodedBuckets.size}: $decodedBuckets)",
+                decodedBuckets.size <= 4
+            )
+
+            // Verify releasing mid-decode still caches the completed frame without re-showing preview.
+            controller.requestPreview(source, positionMs = 500_000L, enabled = true)
+            delay(30L)
+            controller.clearPreview()
+            assertNull(controller.uiState.value.positionMs)
+            delay(250L)
+            assertNull("Cleared preview must stay hidden after in-flight decode completes", controller.uiState.value.positionMs)
+            assertTrue("Completed frame must still be cached after clearPreview", decodedBuckets.contains(500_000L))
+
+            val countBefore = decodedBuckets.size
+            controller.requestPreview(source, positionMs = 500_000L, enabled = true)
+            assertNotNull("Cached frame should display immediately on next scrub", controller.uiState.value.bitmap)
+            assertFalse(controller.uiState.value.isLoading)
+            assertEquals(countBefore, decodedBuckets.size)
+        } finally {
+            controller.release()
+            scope.cancel()
+        }
+    }
+
+    /**
+     * Regression for Master TV logcat bug #2: hardware MediaMetadataRetriever must ALWAYS be tried
+     * first for .mkv, and software NextLibFFmpeg fallback must refuse >1080p (4K) streams.
+     */
+    @Test
+    fun `hardware primary is always tried first for mkv and software ffmpeg fallback rejects 4k streams`() = runBlocking {
+        val openOrder = CopyOnWriteArrayList<String>()
+        val workingPrimary = object : SeekFrameBackend {
+            override val name: String = "MediaMetadataRetriever"
+            override fun open(url: String, headers: Map<String, String>): Boolean {
+                openOrder.add(name)
+                return true
+            }
+            override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? = fakeBitmap()
+            override fun release() {}
+        }
+        val trackingFallback = object : SeekFrameBackend {
+            override val name: String = "NextLibFFmpeg"
+            override fun open(url: String, headers: Map<String, String>): Boolean {
+                openOrder.add(name)
+                return true
+            }
+            override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? = fakeBitmap()
+            override fun release() {}
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val mkvController = SeekThumbnailController(
+            scope = scope,
+            primaryBackendFactory = { workingPrimary },
+            fallbackBackendFactory = { trackingFallback },
+            idleReleaseMs = 0L
+        )
+        try {
+            val mkvSource = SeekThumbnailSource(
+                url = "https://cdn.example.com/while-you-were-sleeping.mkv",
+                durationMs = 6_000_000L,
+                mimeType = "video/x-matroska",
+                videoWidth = 3840,
+                videoHeight = 2160
+            )
+            mkvController.requestPreview(mkvSource, positionMs = 60_000L, enabled = true)
+            repeat(40) {
+                if (mkvController.uiState.value.bitmap != null) return@repeat
+                delay(25L)
+            }
+            assertNotNull(mkvController.uiState.value.bitmap)
+            assertEquals(listOf("MediaMetadataRetriever"), openOrder)
+        } finally {
+            mkvController.release()
+        }
+
+        // Now verify 4K stream NEVER falls back to software FFmpeg when hardware fails.
+        assertTrue(SeekThumbnailPolicy.exceedsSoftwareDecodeResolution(3840, 2160))
+        assertTrue(SeekThumbnailPolicy.exceedsSoftwareDecodeResolution(3840, 1600))
+        assertTrue(SeekThumbnailPolicy.exceedsSoftwareDecodeResolution(2560, 1440))
+        assertFalse(SeekThumbnailPolicy.exceedsSoftwareDecodeResolution(1920, 1080))
+        assertFalse(SeekThumbnailPolicy.exceedsSoftwareDecodeResolution(1920, 1088))
+
+        val fallbackOpenedFor4k = AtomicInteger(0)
+        val failingPrimary = object : SeekFrameBackend {
+            override val name: String = "MediaMetadataRetriever"
+            override fun open(url: String, headers: Map<String, String>): Boolean = false
+            override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? = null
+            override fun release() {}
+        }
+        val guardedFallback = object : SeekFrameBackend {
+            override val name: String = "NextLibFFmpeg"
+            override fun open(url: String, headers: Map<String, String>): Boolean {
+                fallbackOpenedFor4k.incrementAndGet()
+                return true
+            }
+            override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? = fakeBitmap()
+            override fun release() {}
+        }
+
+        val controller4k = SeekThumbnailController(
+            scope = scope,
+            primaryBackendFactory = { failingPrimary },
+            fallbackBackendFactory = { guardedFallback },
+            idleReleaseMs = 0L
+        )
+        try {
+            val source4k = SeekThumbnailSource(
+                url = "https://cdn.example.com/4k-hdr.mkv",
+                durationMs = 6_000_000L,
+                videoWidth = 3840,
+                videoHeight = 2160
+            )
+            controller4k.requestPreview(source4k, positionMs = 60_000L, enabled = true)
+            repeat(40) {
+                if (!controller4k.uiState.value.isLoading) return@repeat
+                delay(25L)
+            }
+            assertNull(controller4k.uiState.value.bitmap)
+            assertFalse(controller4k.uiState.value.isLoading)
+            assertEquals("Software FFmpeg must not open for 4K streams", 0, fallbackOpenedFor4k.get())
+        } finally {
+            controller4k.release()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `prewarm opens backend without decoding any frame and avoids reopening on first scrub`() = runBlocking {
+        val openCount = AtomicInteger(0)
+        val extractCount = AtomicInteger(0)
+        val backend = object : SeekFrameBackend {
+            override val name: String = "MediaMetadataRetriever"
+            override fun open(url: String, headers: Map<String, String>): Boolean {
+                openCount.incrementAndGet()
+                return true
+            }
+            override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
+                extractCount.incrementAndGet()
+                return fakeBitmap()
+            }
+            override fun release() {}
+        }
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val controller = SeekThumbnailController(
+            scope = scope,
+            primaryBackendFactory = { backend },
+            fallbackBackendFactory = { backend },
+            idleReleaseMs = 0L
+        )
+        try {
+            val source = SeekThumbnailSource(url = "https://cdn.example.com/movie.mkv", durationMs = 3_600_000L)
+            controller.prewarm(source, enabled = true)
+            repeat(40) {
+                if (openCount.get() == 1) return@repeat
+                delay(25L)
+            }
+            assertEquals(1, openCount.get())
+            assertEquals("Prewarm must never decode a frame", 0, extractCount.get())
+            assertNull(controller.uiState.value.positionMs)
+
+            controller.requestPreview(source, positionMs = 30_000L, enabled = true)
+            repeat(40) {
+                if (controller.uiState.value.bitmap != null) return@repeat
+                delay(25L)
+            }
+            assertNotNull(controller.uiState.value.bitmap)
+            assertEquals("First scrub should reuse prewarmed backend", 1, openCount.get())
+            assertEquals(1, extractCount.get())
+        } finally {
+            controller.release()
+            scope.cancel()
+        }
+    }
+
+    /**
+     * Regression for Master TV logcat bug #3: a decode that times out is abandoned, the next
+     * request gets a fresh extractor, and the late worker frees only its own extractor.
+     */
+    @Test
+    fun `timed out decode is replaced and the late worker releases only its own backend`() = runBlocking {
+        val bmp = fakeBitmap()
+        val hang = CountDownLatch(1)
+        val opens = AtomicInteger(0)
+        val releases = CopyOnWriteArrayList<Int>()
+        val extracts = CopyOnWriteArrayList<Int>()
+        val factory = {
+            val id = opens.incrementAndGet()
+            object : SeekFrameBackend {
+                override val name: String = "Fake$id"
+                override fun open(url: String, headers: Map<String, String>): Boolean = true
+                override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
+                    extracts.add(id)
+                    if (id == 1) {
+                        // Like a native decode: not interruptible.
+                        while (hang.count > 0L) runCatching { hang.await() }
+                    }
+                    return bmp
+                }
+                override fun release() {
+                    releases.add(id)
+                }
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val controller = SeekThumbnailController(
+            scope = scope,
+            primaryBackendFactory = factory,
+            fallbackBackendFactory = { throw AssertionError("4K must never open software fallback") },
+            idleReleaseMs = 0L,
+            openTimeoutMs = 100L,
+            frameTimeoutMs = 150L
+        )
+        try {
+            val source = SeekThumbnailSource(
+                url = "https://cdn.example.com/film-2160p.mkv",
+                durationMs = 6_000_000L,
+                videoWidth = 3840,
+                videoHeight = 2160
+            )
+            controller.requestPreview(source, positionMs = 600_000L, enabled = true)
+            repeat(80) {
+                if (!controller.uiState.value.isLoading) return@repeat
+                delay(25L)
+            }
+            assertFalse("Timed out decode must stop the spinner", controller.uiState.value.isLoading)
+            assertNull(controller.uiState.value.bitmap)
+
+            controller.requestPreview(source, positionMs = 1_200_000L, enabled = true)
+            repeat(80) {
+                if (controller.uiState.value.bitmap != null) return@repeat
+                delay(25L)
+            }
+            assertNotNull("One timeout must not disable thumbnails", controller.uiState.value.bitmap)
+            assertEquals(2, opens.get())
+            assertTrue(releases.isEmpty())
+
+            hang.countDown()
+            repeat(80) {
+                if (releases.isNotEmpty()) return@repeat
+                delay(25L)
+            }
+            assertEquals(listOf(1), releases.toList())
+
+            // The replacement extractor is still the active one.
+            controller.requestPreview(source, positionMs = 1_800_000L, enabled = true)
+            repeat(80) {
+                if (extracts.size >= 3 && !controller.uiState.value.isLoading) return@repeat
+                delay(25L)
+            }
+            assertEquals(listOf(1, 2, 2), extracts.toList())
+            assertEquals(2, opens.get())
+        } finally {
+            hang.countDown()
+            controller.release()
+            scope.cancel()
+        }
+    }
+
+    /**
+     * A connection-less extractor stays open while idle (reopening repeats the platform MKV
+     * extractor's 20-keyframe walk); one that holds a connection is released.
+     */
+    @Test
+    fun `idle release keeps a connection-less backend and releases one that holds a connection`() = runBlocking {
+        for (keepOpen in listOf(true, false)) {
+            val bmp = fakeBitmap()
+            val releases = AtomicInteger(0)
+            val backend = object : SeekFrameBackend {
+                override val name: String = "Fake"
+                override val releaseWhenIdle: Boolean get() = !keepOpen
+                override fun open(url: String, headers: Map<String, String>): Boolean = true
+                override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? = bmp
+                override fun release() {
+                    releases.incrementAndGet()
+                }
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val controller = SeekThumbnailController(
+                scope = scope,
+                primaryBackendFactory = { backend },
+                fallbackBackendFactory = { throw AssertionError("unused") },
+                idleReleaseMs = 60L
+            )
+            try {
+                val source = SeekThumbnailSource(url = "https://cdn.example.com/film.mkv", durationMs = 3_600_000L)
+                controller.requestPreview(source, positionMs = 300_000L, enabled = true)
+                repeat(80) {
+                    if (controller.uiState.value.bitmap != null) return@repeat
+                    delay(25L)
+                }
+                assertNotNull(controller.uiState.value.bitmap)
+                controller.clearPreview()
+                delay(400L)
+                assertEquals(if (keepOpen) 0 else 1, releases.get())
+            } finally {
+                controller.release()
+                scope.cancel()
+            }
+        }
+    }
+
+    /**
+     * Regression for Master TV logcat bug #5: RangeHttpMediaDataSource probes via Range GET,
+     * pins redirect URL, caches repeated header/cue blocks, and falls back on non-206 servers.
+     */
+    @Test
+    fun `range http media data source reads ranges, pins redirect, caches repeated blocks, and rejects non-206`() {
+        val payload = ByteArray(512 * 1024) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+        val rangeRequests = CopyOnWriteArrayList<String>()
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path == "/redirect") {
+                    return MockResponse()
+                        .setResponseCode(302)
+                        .addHeader("Location", "/cdn/movie.mkv")
+                }
+                if (path == "/no-range") {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setBody(Buffer().write(payload, 0, 1024))
+                }
+                if (path == "/cdn/movie.mkv") {
+                    val range = request.getHeader("Range") ?: return MockResponse().setResponseCode(400)
+                    rangeRequests.add("$path|$range|${request.getHeader("X-Test-Header")}")
+                    val match = Regex("bytes=(\\d+)-(\\d+)").matchEntire(range)
+                        ?: return MockResponse().setResponseCode(416)
+                    val start = match.groupValues[1].toInt()
+                    val end = minOf(match.groupValues[2].toInt(), payload.size - 1)
+                    val len = end - start + 1
+                    return MockResponse()
+                        .setResponseCode(206)
+                        .addHeader("Content-Range", "bytes $start-$end/${payload.size}")
+                        .addHeader("Accept-Ranges", "bytes")
+                        .setBody(Buffer().write(payload, start, len))
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val ds = RangeHttpMediaDataSource(
+                initialUrl = server.url("/redirect").toString(),
+                headers = mapOf("X-Test-Header" to "ok", "Range" to "bytes=999-1000"),
+                blockSize = 128 * 1024,
+                maxCacheBytes = 512 * 1024
+            )
+            assertTrue("Probe should succeed across 302 redirect", ds.probe())
+            assertEquals(payload.size.toLong(), ds.size)
+            assertEquals(1, rangeRequests.size)
+            assertEquals("/cdn/movie.mkv|bytes=0-65535|ok", rangeRequests[0])
+
+            // Head read hits initialChunk with zero extra HTTP requests.
+            val headBuf = ByteArray(1024)
+            assertEquals(1024, ds.readAt(512L, headBuf, 0, headBuf.size))
+            assertArrayEquals(payload.copyOfRange(512, 1536), headBuf)
+            assertEquals(1, rangeRequests.size)
+
+            // Read in block 2 (256 KB..384 KB) issues one 128 KB Range GET directly to pinned URL.
+            val cueBuf = ByteArray(4096)
+            assertEquals(4096, ds.readAt(262_144L + 100L, cueBuf, 0, cueBuf.size))
+            assertArrayEquals(payload.copyOfRange(262_144 + 100, 262_144 + 100 + 4096), cueBuf)
+            assertEquals(2, rangeRequests.size)
+            assertEquals("/cdn/movie.mkv|bytes=262144-393215|ok", rangeRequests[1])
+
+            // Repeated read in block 2 hits LRU cache with zero additional HTTP requests.
+            val cueBuf2 = ByteArray(2048)
+            assertEquals(2048, ds.readAt(262_144L + 8192L, cueBuf2, 0, cueBuf2.size))
+            assertArrayEquals(payload.copyOfRange(262_144 + 8192, 262_144 + 8192 + 2048), cueBuf2)
+            assertEquals(2, rangeRequests.size)
+
+            // Straddling read across block 2 -> block 3 fetches block 3 once and stitches cleanly.
+            val straddleStart = 393_216L - 64L
+            val straddleBuf = ByteArray(128)
+            assertEquals(128, ds.readAt(straddleStart, straddleBuf, 0, straddleBuf.size))
+            assertArrayEquals(
+                payload.copyOfRange(straddleStart.toInt(), straddleStart.toInt() + 128),
+                straddleBuf
+            )
+            assertEquals(3, rangeRequests.size)
+            assertEquals(-1, ds.readAt(payload.size.toLong(), straddleBuf, 0, 16))
+            ds.close()
+
+            // Sequential reads (one large keyframe) grow the request: 1, 2, then 4 blocks.
+            rangeRequests.clear()
+            val seq = RangeHttpMediaDataSource(
+                initialUrl = server.url("/cdn/movie.mkv").toString(),
+                blockSize = 16 * 1024,
+                maxCacheBytes = 512 * 1024
+            )
+            assertTrue(seq.probe())
+            val frameStart = 160 * 1024
+            val frameBuf = ByteArray(112 * 1024)
+            var read = 0
+            while (read < frameBuf.size) {
+                val n = seq.readAt((frameStart + read).toLong(), frameBuf, read, frameBuf.size - read)
+                assertTrue(n > 0)
+                read += n
+            }
+            assertArrayEquals(payload.copyOfRange(frameStart, frameStart + frameBuf.size), frameBuf)
+            assertEquals(
+                listOf("bytes=0-65535", "bytes=163840-180223", "bytes=180224-212991", "bytes=212992-278527"),
+                rangeRequests.map { it.split('|')[1] }
+            )
+            seq.close()
+
+            // Non-206 server must return false from probe() so caller falls back cleanly.
+            val noRangeDs = RangeHttpMediaDataSource(server.url("/no-range").toString())
+            assertFalse(noRangeDs.probe())
+            noRangeDs.close()
+        } finally {
+            server.shutdown()
         }
     }
 }
