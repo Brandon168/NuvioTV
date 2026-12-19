@@ -29,6 +29,19 @@ class ErrorClipDetectionTest {
     }
 
     @Test
+    fun everyClipTheFamilyServerAnswersWithIsAClip() {
+        val names = listOf(
+            "downloading", "429", "download_failed", "500", "401", "403", "no_matching_file", "payment_required",
+            "store_limit_exceeded", "unavailable_for_legal_reasons", "content_proxy_limit_reached", "200"
+        )
+        val requests = listOf(playback, "https://aio.example.org/api/v1/debrid/playback-ext/abc/def/Movie.2020.mkv")
+        for (request in requests) for (name in names) for (bytes in listOf(19_856L, -1L)) {
+            val clip = ErrorClipInput(request, redirectedTo("https://aio.example.org/static/$name.mp4", bytes), 120_000, 0, 0)
+            assertEquals("$request $name $bytes", ErrorClipRules.REASON_ADDON_REDIRECT, detectErrorClip(clip))
+        }
+    }
+
+    @Test
     fun redirectToAStaticMp4OfUnknownSizeIsAClip() {
         val clip = input(redirectedTo("https://aio.example.org/static/500.mp4", -1))
         assertEquals(ErrorClipRules.REASON_ADDON_REDIRECT, detectErrorClip(clip))
