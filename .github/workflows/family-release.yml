@@ -19,6 +19,11 @@ on:
         description: Family revision n for <upstream>+family.<n>; empty = next free one
         required: false
         type: string
+      draft:
+        description: Publish as a draft (hidden from the TVs' updater) to try on one TV first; "gh release edit <tag> --draft=false" releases it
+        required: false
+        type: boolean
+        default: false
 
 # The build job runs upstream code with the signing key present (inherent to signing it) but only a
 # read-only token; publishing with the write token happens in a separate job that runs no repository code.
@@ -211,6 +216,7 @@ jobs:
         env:
           TAG: ${{ needs.build.outputs.tag }}
           UPSTREAM: ${{ needs.build.outputs.upstream }}
+          DRAFT: ${{ inputs.draft }}
         run: |
           release_args=(
             "${TAG}"
@@ -223,5 +229,8 @@ jobs:
             release_args+=(--prerelease)
           else
             release_args+=(--latest)
+          fi
+          if [[ "${DRAFT}" == "true" ]]; then
+            release_args+=(--draft)
           fi
           gh release create "${release_args[@]}" apks/*.apk
