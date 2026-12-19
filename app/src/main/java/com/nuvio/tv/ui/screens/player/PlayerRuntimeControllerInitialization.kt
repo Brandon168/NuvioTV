@@ -1536,9 +1536,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                             startProgressUpdates()
                             startWatchProgressSaving()
                             scheduleHideControls()
+                            scheduleSeekThumbnailPrewarm()
                             tryShowParentalGuide()
                             emitScrobbleStart()
                         } else {
+                            cancelSeekThumbnailPrewarm()
                             if (userPausedManually) schedulePauseOverlay() else cancelPauseOverlay()
                             if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
                                 stopProgressUpdates()

@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -92,7 +93,7 @@ internal fun SeekThumbnailPreview(
         }
         val bitmap = state.bitmap?.takeIf { !it.isRecycled }
         val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
-        val showImageFrame = imageBitmap != null || state.isLoading
+        val showImageFrame = imageBitmap != null
         val effectiveWidth = if (showImageFrame) cardWidth else 180.dp
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -109,7 +110,7 @@ internal fun SeekThumbnailPreview(
                         .offset { IntOffset(clampedLeftPx.roundToInt(), 0) }
                         .width(effectiveWidth)
                 ) {
-                    if (showImageFrame) {
+                    if (showImageFrame && imageBitmap != null) {
                         Box(
                             modifier = Modifier
                                 .width(cardWidth)
@@ -123,28 +124,31 @@ internal fun SeekThumbnailPreview(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (imageBitmap != null) {
-                                Image(
-                                    bitmap = imageBitmap,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(40.dp)
-                                        .align(Alignment.BottomCenter)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
-                                            )
+                            Image(
+                                bitmap = imageBitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .align(Alignment.BottomCenter)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
                                         )
-                                )
-                            } else {
+                                    )
+                            )
+
+                            if (state.isLoading) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(10.dp),
+                                    strokeWidth = 1.5.dp,
                                     color = Color.White.copy(alpha = 0.75f)
                                 )
                             }
@@ -173,7 +177,7 @@ internal fun SeekThumbnailPreview(
                             )
                         }
                     } else {
-                        // Graceful compact timestamp pill when a stream cannot decode preview frames.
+                        // Compact timestamp pill when no frame is ready yet (quick taps) or stream cannot decode.
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -185,24 +189,34 @@ internal fun SeekThumbnailPreview(
                                 )
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Text(
-                                text = buildAnnotatedString {
-                                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                                        append(formatSeekPreviewTime(posMs))
-                                    }
-                                    if (chapterName != null) {
-                                        append(" · ")
-                                        withStyle(SpanStyle(color = NuvioTheme.colors.Secondary)) {
-                                            append(chapterName)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (state.isLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(10.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = Color.White.copy(alpha = 0.7f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = buildAnnotatedString {
+                                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                                            append(formatSeekPreviewTime(posMs))
                                         }
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 160.dp)
-                            )
+                                        if (chapterName != null) {
+                                            append(" · ")
+                                            withStyle(SpanStyle(color = NuvioTheme.colors.Secondary)) {
+                                                append(chapterName)
+                                            }
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 152.dp)
+                                )
+                            }
                         }
                     }
 
