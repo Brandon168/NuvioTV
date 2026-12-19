@@ -10,6 +10,7 @@ import android.media.audiofx.LoudnessEnhancer
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -58,6 +59,7 @@ import com.nuvio.tv.domain.repository.WatchProgressRepository
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -379,26 +381,54 @@ class PlayerRuntimeController(
 
     internal val seekThumbnailController = SeekThumbnailController(scope)
     internal val seekThumbnailState: StateFlow<SeekThumbnailUiState> = seekThumbnailController.uiState
+    internal var seekThumbnailPrewarmJob: Job? = null
 
-    internal fun requestSeekThumbnailPreview(positionMs: Long) {
+    internal fun buildSeekThumbnailSource(): SeekThumbnailSource {
         val state = _uiState.value
         val timeline = _playbackTimeline.value
         val videoFormat = _exoPlayer?.videoFormat
-        seekThumbnailController.requestPreview(
-            source = SeekThumbnailSource(
-                url = currentStreamUrl,
-                headers = currentHeaders,
-                durationMs = timeline.duration,
-                isLive = timeline.isLive,
-                isTorrent = isTorrentStream || state.isTorrentStream,
-                isEncrypted = !currentClearKeys.isNullOrBlank(),
-                mimeType = currentStreamMimeType,
-                videoWidth = videoFormat?.width?.takeIf { it > 0 },
-                videoHeight = videoFormat?.height?.takeIf { it > 0 }
-            ),
-            positionMs = positionMs,
-            enabled = state.seekThumbnailsEnabled
+        return SeekThumbnailSource(
+            url = currentStreamUrl,
+            headers = currentHeaders,
+            durationMs = timeline.duration,
+            isLive = timeline.isLive,
+            isTorrent = isTorrentStream || state.isTorrentStream,
+            isEncrypted = !currentClearKeys.isNullOrBlank(),
+            mimeType = currentStreamMimeType,
+            videoWidth = videoFormat?.width?.takeIf { it > 0 },
+            videoHeight = videoFormat?.height?.takeIf { it > 0 }
         )
+    }
+
+    internal fun requestSeekThumbnailPreview(positionMs: Long) {
+        seekThumbnailController.requestPreview(
+            source = buildSeekThumbnailSource(),
+            positionMs = positionMs,
+            enabled = _uiState.value.seekThumbnailsEnabled
+        )
+    }
+
+    internal fun scheduleSeekThumbnailPrewarm() {
+        val enabled = _uiState.value.seekThumbnailsEnabled
+        if (!enabled) return
+        if (seekThumbnailPrewarmJob?.isActive == true) return
+        val expectedUrl = currentStreamUrl
+        seekThumbnailPrewarmJob = scope.launch {
+            delay(5_000L)
+            val player = _exoPlayer ?: return@launch
+            if (currentStreamUrl != expectedUrl) return@launch
+            if (player.playbackState == Player.STATE_READY && player.isPlaying) {
+                seekThumbnailController.prewarm(
+                    source = buildSeekThumbnailSource(),
+                    enabled = _uiState.value.seekThumbnailsEnabled
+                )
+            }
+        }
+    }
+
+    internal fun cancelSeekThumbnailPrewarm() {
+        seekThumbnailPrewarmJob?.cancel()
+        seekThumbnailPrewarmJob = null
     }
 
     internal val liveWatchClock = LivePlaybackWatchClock()
@@ -956,6 +986,7 @@ class PlayerRuntimeController(
         cancelStreamFallback()
         com.nuvio.tv.core.usenet.UsenetSidecar.peek()?.release(currentStreamUrl)
         releasePlayer()
+        cancelSeekThumbnailPrewarm()
         seekThumbnailController.release()
         stopTorrentStream()
         torrentService.shutdown()
