@@ -20,12 +20,24 @@ private const val SOURCE_FALLBACK_POLL_INTERVAL_MS = 500L
  * runs for both engines; the mpv startup watchdog keeps its own limits, so whichever fires first
  * starts the fallback.
  */
+internal const val SOURCE_HTTP_ERROR_GRACE_MS = 6_000L
+
 internal fun PlayerRuntimeController.scheduleSourceStartupTimeout() {
     sourceStartupTimeoutJob?.cancel()
     val url = currentStreamUrl
     sourceStartupTimeoutJob = scope.launch {
         val timeoutSeconds = streamAutoPlayFallbackStartupTimeoutSeconds
-        delay(timeoutSeconds * 1_000L)
+        val timeoutMs = timeoutSeconds * 1_000L
+        // Family fork: a source that still answers an HTTP error after the player's first retries
+        // does not get the whole timeout.
+        val graceMs = minOf(SOURCE_HTTP_ERROR_GRACE_MS, timeoutMs)
+        delay(graceMs)
+        val refusedStatus = if (hasRenderedFirstFrame) null else StreamStartResponses.refusedStatus(url)
+        if (refusedStatus == null) {
+            delay(timeoutMs - graceMs)
+        } else {
+            Log.w(PlayerRuntimeController.TAG, "Source answers HTTP $refusedStatus after ${graceMs / 1000}s")
+        }
         if (hasRenderedFirstFrame || currentStreamUrl != url) return@launch
         if (_uiState.value.error != null || isInBackground) return@launch
         // The last source allowed keeps loading, as it would without the fallback.
