@@ -15,6 +15,7 @@ internal fun PlayerRuntimeController.releasePlayer(
     keepTorrentStream: Boolean = false
 ) {
     if (flushPlaybackState) cancelStreamFallback()
+    cancelSeekThumbnailPrewarm()
     seekThumbnailController.clearPreview()
     seekThumbnailController.releaseExtractorOnly()
     logScrobbleDiagnostic("release_player", "flushPlaybackState=$flushPlaybackState")
