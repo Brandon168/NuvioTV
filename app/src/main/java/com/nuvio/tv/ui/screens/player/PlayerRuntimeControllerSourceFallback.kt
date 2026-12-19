@@ -33,18 +33,19 @@ internal fun PlayerRuntimeController.scheduleSourceStartupTimeout() {
         val graceMs = minOf(SOURCE_HTTP_ERROR_GRACE_MS, timeoutMs)
         delay(graceMs)
         val refusedStatus = if (hasRenderedFirstFrame) null else StreamStartResponses.refusedStatus(url)
-        if (refusedStatus == null) {
-            delay(timeoutMs - graceMs)
-        } else {
-            Log.w(PlayerRuntimeController.TAG, "Source answers HTTP $refusedStatus (599: unreachable) after ${graceMs / 1000}s")
-        }
+        if (refusedStatus == null) delay(timeoutMs - graceMs)
         if (hasRenderedFirstFrame || currentStreamUrl != url) return@launch
         if (_uiState.value.error != null || isInBackground) return@launch
         // The last source allowed keeps loading, as it would without the fallback.
         if (sourceFallbackAttempts >= streamAutoPlayFallbackMaxSources) return@launch
         val message = context.getString(R.string.player_error_source_startup_timeout, timeoutSeconds)
         if (tryFallbackToNextSourceAfterError(message, slowStart = true)) {
-            Log.w(PlayerRuntimeController.TAG, "Source showed no first frame in ${timeoutSeconds}s, falling back")
+            val reason = if (refusedStatus == null) {
+                "showed no first frame in ${timeoutSeconds}s"
+            } else {
+                "still answers HTTP $refusedStatus (599: unreachable) after ${graceMs / 1000}s"
+            }
+            Log.w(PlayerRuntimeController.TAG, "Source $reason, falling back")
         }
     }
 }
