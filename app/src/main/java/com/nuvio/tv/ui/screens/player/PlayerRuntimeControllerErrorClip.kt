@@ -45,16 +45,19 @@ internal fun PlayerRuntimeController.maybeFallBackFromErrorClip(player: Player, 
     )
     errorClipHandledUrl = url
     player.playWhenReady = false
+    player.volume = 0f
+    // The clip stays behind the loading screen until the player is released.
+    showRecoveryOverlay()
     val message = context.getString(R.string.player_error_source_unavailable_clip) +
         (clipName?.let { " ($it)" } ?: "")
     scope.launch {
         // Not from inside the player's own callback.
         yield()
         if (currentStreamUrl != url) return@launch
-        // The clip must not come back as the link to reuse, and none of it counts as watched.
-        streamCacheKey?.let { key -> streamLinkCacheDataStore.remove(key) }
+        // None of the clip counts as watched, and it must not come back as the link to reuse.
         releasePlayer(flushPlaybackState = false)
         hasRenderedFirstFrame = false
+        streamCacheKey?.let { key -> streamLinkCacheDataStore.remove(key) }
         if (tryFallbackToNextSourceAfterError(message)) return@launch
         cancelNextEpisodeAutoPlayOnFatalError()
         _uiState.update {
