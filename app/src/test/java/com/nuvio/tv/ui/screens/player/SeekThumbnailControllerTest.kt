@@ -346,10 +346,23 @@ class SeekThumbnailControllerTest {
         }
     }
 
+    private fun waitUntil(timeoutMs: Long = 3_000L, condition: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            if (condition()) return true
+            Thread.sleep(10L)
+        }
+        return condition()
+    }
+
+    /**
+     * Real TV, 4K MKV: the first frame of a new extractor took 15 s (one-time keyframe walk).
+     * The prewarm pays it: one frame at the playback position, cached, backend marked warm.
+     */
     @Test
-    fun `prewarm opens backend without decoding any frame and avoids reopening on first scrub`() = runBlocking {
+    fun `prewarm decodes one frame at the playback position and the first scrub reuses the warm backend`() = runBlocking {
         val openCount = AtomicInteger(0)
-        val extractCount = AtomicInteger(0)
+        val extracts = CopyOnWriteArrayList<Long>()
         val backend = object : SeekFrameBackend {
             override val name: String = "MediaMetadataRetriever"
             override fun open(url: String, headers: Map<String, String>): Boolean {
@@ -357,7 +370,9 @@ class SeekThumbnailControllerTest {
                 return true
             }
             override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
-                extractCount.incrementAndGet()
+                extracts.add(timeMs)
+                // The cold frame is far slower than the warm frame timeout.
+                if (extracts.size == 1) Thread.sleep(400L)
                 return fakeBitmap()
             }
             override fun release() {}
@@ -367,29 +382,156 @@ class SeekThumbnailControllerTest {
         val controller = SeekThumbnailController(
             scope = scope,
             primaryBackendFactory = { backend },
-            fallbackBackendFactory = { backend },
-            idleReleaseMs = 0L
+            fallbackBackendFactory = { throw AssertionError("unused") },
+            idleReleaseMs = 0L,
+            frameTimeoutMs = 150L
         )
         try {
             val source = SeekThumbnailSource(url = "https://cdn.example.com/movie.mkv", durationMs = 3_600_000L)
-            controller.prewarm(source, enabled = true)
-            repeat(40) {
-                if (openCount.get() == 1) return@repeat
-                delay(25L)
-            }
+            controller.prewarm(source, positionMs = 41_000L, enabled = true)
+            assertTrue(waitUntil { extracts.size == 1 })
+            Thread.sleep(600L)
             assertEquals(1, openCount.get())
-            assertEquals("Prewarm must never decode a frame", 0, extractCount.get())
-            assertNull(controller.uiState.value.positionMs)
+            assertEquals(listOf(40_000L), extracts.toList())
+            assertNull("Prewarm must not show a preview", controller.uiState.value.positionMs)
 
-            controller.requestPreview(source, positionMs = 30_000L, enabled = true)
-            repeat(40) {
-                if (controller.uiState.value.bitmap != null) return@repeat
-                delay(25L)
-            }
-            assertNotNull(controller.uiState.value.bitmap)
+            // Warm now: a second prewarm is a no-op and the cached bucket is served at once.
+            controller.prewarm(source, positionMs = 90_000L, enabled = true)
+            controller.requestPreview(source, positionMs = 40_000L, enabled = true)
+            assertNotNull("Prewarm frame must be in the cache", controller.uiState.value.bitmap)
+            assertFalse(controller.uiState.value.isLoading)
+
+            controller.requestPreview(source, positionMs = 600_000L, enabled = true)
+            assertTrue(waitUntil { extracts.size == 2 && !controller.uiState.value.isLoading })
             assertEquals("First scrub should reuse prewarmed backend", 1, openCount.get())
-            assertEquals(1, extractCount.get())
+            assertEquals(listOf(40_000L, 600_000L), extracts.toList())
         } finally {
+            controller.release()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `prewarm failures and timeouts never count as decode failures`() = runBlocking {
+        for (warmupHangs in listOf(true, false)) {
+            val hang = CountDownLatch(1)
+            val opens = AtomicInteger(0)
+            val extracts = AtomicInteger(0)
+            val factory = {
+                val id = opens.incrementAndGet()
+                object : SeekFrameBackend {
+                    override val name: String = "Fake$id"
+                    override fun open(url: String, headers: Map<String, String>): Boolean = true
+                    override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
+                        val n = extracts.incrementAndGet()
+                        if (warmupHangs && n == 1) while (hang.count > 0L) runCatching { hang.await() }
+                        return null
+                    }
+                    override fun release() {}
+                }
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val controller = SeekThumbnailController(
+                scope = scope,
+                primaryBackendFactory = factory,
+                fallbackBackendFactory = { throw AssertionError("4K must never open software fallback") },
+                idleReleaseMs = 0L,
+                openTimeoutMs = 50L,
+                frameTimeoutMs = 150L,
+                coldDecodeTimeoutMs = 150L
+            )
+            try {
+                val source = SeekThumbnailSource(
+                    url = "https://cdn.example.com/film-2160p.mkv",
+                    durationMs = 6_000_000L,
+                    videoWidth = 3840,
+                    videoHeight = 2160
+                )
+                controller.prewarm(source, positionMs = 60_000L, enabled = true)
+                assertTrue(waitUntil { extracts.get() == 1 })
+                Thread.sleep(400L)
+                // A failed warm-up is not tried again on the same stream.
+                controller.prewarm(source, positionMs = 60_000L, enabled = true)
+                Thread.sleep(150L)
+                assertEquals(1, extracts.get())
+                assertEquals(1, opens.get())
+
+                // The limit is 3 decode failures in a row. Two failed scrubs after the failed
+                // warm-up must leave previews enabled: the warm-up was not one of the three.
+                controller.requestPreview(source, positionMs = 600_000L, enabled = true)
+                assertTrue(waitUntil { extracts.get() == 2 && !controller.uiState.value.isLoading })
+                controller.requestPreview(source, positionMs = 1_200_000L, enabled = true)
+                assertTrue(waitUntil { extracts.get() == 3 && !controller.uiState.value.isLoading })
+                controller.requestPreview(source, positionMs = 1_800_000L, enabled = true)
+                assertTrue(
+                    "Warm-up failure (hang=$warmupHangs) must not count toward the limit",
+                    controller.uiState.value.isLoading
+                )
+                assertTrue(waitUntil { extracts.get() == 4 && !controller.uiState.value.isLoading })
+                // The third real failure is what disables the stream.
+                controller.requestPreview(source, positionMs = 2_400_000L, enabled = true)
+                assertFalse(controller.uiState.value.isLoading)
+            } finally {
+                hang.countDown()
+                controller.release()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `a scrub during the warm-up waits for it and then decodes the latest position on the same backend`() = runBlocking {
+        val walk = CountDownLatch(1)
+        val opens = AtomicInteger(0)
+        val releases = AtomicInteger(0)
+        val extracts = CopyOnWriteArrayList<Long>()
+        val factory = {
+            opens.incrementAndGet()
+            object : SeekFrameBackend {
+                override val name: String = "MediaMetadataRetriever"
+                override fun open(url: String, headers: Map<String, String>): Boolean = true
+                override fun extractFrame(timeMs: Long, maxWidth: Int, maxHeight: Int): Bitmap? {
+                    extracts.add(timeMs)
+                    if (extracts.size == 1) while (walk.count > 0L) runCatching { walk.await() }
+                    return fakeBitmap()
+                }
+                override fun release() {
+                    releases.incrementAndGet()
+                }
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val controller = SeekThumbnailController(
+            scope = scope,
+            primaryBackendFactory = factory,
+            fallbackBackendFactory = { throw AssertionError("unused") },
+            idleReleaseMs = 0L,
+            openTimeoutMs = 100L,
+            // A scrub's own allowance is far shorter than the walk still in flight.
+            frameTimeoutMs = 150L,
+            coldDecodeTimeoutMs = 10_000L
+        )
+        try {
+            val source = SeekThumbnailSource(url = "https://cdn.example.com/movie.mkv", durationMs = 3_600_000L)
+            controller.prewarm(source, positionMs = 40_000L, enabled = true)
+            assertTrue(waitUntil { extracts.size == 1 })
+
+            controller.requestPreview(source, positionMs = 300_000L, enabled = true)
+            controller.requestPreview(source, positionMs = 600_000L, enabled = true)
+            controller.requestPreview(source, positionMs = 900_000L, enabled = true)
+            Thread.sleep(700L)
+            assertEquals("Scrub must wait for the walk, not start another", 1, extracts.size)
+            assertEquals(1, opens.get())
+            assertTrue(controller.uiState.value.isLoading)
+            assertNull(controller.uiState.value.bitmap)
+
+            walk.countDown()
+            assertTrue(waitUntil { controller.uiState.value.bitmap != null && !controller.uiState.value.isLoading })
+            assertEquals(listOf(40_000L, 900_000L), extracts.toList())
+            assertEquals(1, opens.get())
+            assertEquals(0, releases.get())
+        } finally {
+            walk.countDown()
             controller.release()
             scope.cancel()
         }
@@ -431,7 +573,8 @@ class SeekThumbnailControllerTest {
             fallbackBackendFactory = { throw AssertionError("4K must never open software fallback") },
             idleReleaseMs = 0L,
             openTimeoutMs = 100L,
-            frameTimeoutMs = 150L
+            frameTimeoutMs = 150L,
+            coldDecodeTimeoutMs = 150L
         )
         try {
             val source = SeekThumbnailSource(

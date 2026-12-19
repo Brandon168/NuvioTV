@@ -422,6 +422,7 @@ class PlayerRuntimeController(
             if (player.playbackState == Player.STATE_READY && player.isPlaying) {
                 seekThumbnailController.prewarm(
                     source = buildSeekThumbnailSource(),
+                    positionMs = player.currentPosition,
                     enabled = _uiState.value.seekThumbnailsEnabled
                 )
             }
