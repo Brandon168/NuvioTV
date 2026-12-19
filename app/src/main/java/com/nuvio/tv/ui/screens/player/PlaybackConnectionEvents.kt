@@ -135,6 +135,10 @@ internal class PlaybackConnectionEventListener(
     }
 
     override fun callFailed(call: Call, ioe: IOException) {
+        // Nobody answers at the address (the link is dead); a cancelled or slow call is not that.
+        if (ioe is java.net.ConnectException || ioe is java.net.UnknownHostException || ioe is java.net.NoRouteToHostException) {
+            StreamStartResponses.recordRefused(call.request().url.toString(), StreamStartResponses.STATUS_UNREACHABLE)
+        }
         emit("failed")
     }
 
