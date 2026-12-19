@@ -36,7 +36,7 @@ internal fun PlayerRuntimeController.scheduleSourceStartupTimeout() {
         if (refusedStatus == null) {
             delay(timeoutMs - graceMs)
         } else {
-            Log.w(PlayerRuntimeController.TAG, "Source answers HTTP $refusedStatus after ${graceMs / 1000}s")
+            Log.w(PlayerRuntimeController.TAG, "Source answers HTTP $refusedStatus (599: unreachable) after ${graceMs / 1000}s")
         }
         if (hasRenderedFirstFrame || currentStreamUrl != url) return@launch
         if (_uiState.value.error != null || isInBackground) return@launch
