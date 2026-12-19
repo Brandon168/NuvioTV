@@ -43,7 +43,7 @@ internal fun PlayerRuntimeController.scheduleSourceStartupTimeout() {
         // The last source allowed keeps loading, as it would without the fallback.
         if (sourceFallbackAttempts >= streamAutoPlayFallbackMaxSources) return@launch
         val message = context.getString(R.string.player_error_source_startup_timeout, timeoutSeconds)
-        if (tryFallbackToNextSourceAfterError(message)) {
+        if (tryFallbackToNextSourceAfterError(message, slowStart = true)) {
             Log.w(PlayerRuntimeController.TAG, "Source showed no first frame in ${timeoutSeconds}s, falling back")
         }
     }
@@ -89,7 +89,9 @@ internal fun PlayerRuntimeController.showErrorUnlessSourceFallback(errorMessage:
  */
 internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(
     errorMessage: String,
-    error: androidx.media3.common.PlaybackException? = null
+    error: androidx.media3.common.PlaybackException? = null,
+    /** The source did not fail, it only ran out of time: it stays if it starts before the switch. */
+    slowStart: Boolean = false
 ): Boolean {
     if (sourceFallbackJob?.isActive == true) return true
     // Family fork: a stream the user picked falls back too, to the next one below it in the list.
@@ -162,6 +164,11 @@ internal fun PlayerRuntimeController.tryFallbackToNextSourceAfterError(
                 delay(SOURCE_FALLBACK_POLL_INTERVAL_MS)
                 polls++
                 continue
+            }
+            if (slowStart && hasRenderedFirstFrame && currentStreamUrl == failedUrl && _uiState.value.error == null) {
+                Log.i(PlayerRuntimeController.TAG, "Source started while the next one was looked up; staying on it")
+                _uiState.update { it.copy(isBuffering = false, showLoadingOverlay = false, loadingMessage = null) }
+                return@launch
             }
             sourceFallbackTriedKeys += next.sourceFallbackKey()
             sourceFallbackAttempts++
