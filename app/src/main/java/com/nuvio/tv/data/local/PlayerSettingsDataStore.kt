@@ -481,7 +481,9 @@ data class PlayerSettings(
         const val MIN_SOURCE_FALLBACK_MAX_SOURCES = 1
         const val MAX_SOURCE_FALLBACK_MAX_SOURCES = 10
         /** How long a source may take to start before falling back treats it as failed, in seconds. */
-        const val DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS = 15
+        // Family fork: 25 (upstream 15). The family AIOStreams server may take 16 s to answer a click
+        // (8 s per attempt, 16 s for its chain) before the file or its error clip arrives.
+        const val DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS = 25
         const val MIN_SOURCE_STARTUP_TIMEOUT_SECONDS = 5
         const val MAX_SOURCE_STARTUP_TIMEOUT_SECONDS = 45
         const val SOURCE_STARTUP_TIMEOUT_SECONDS_STEP = 5
