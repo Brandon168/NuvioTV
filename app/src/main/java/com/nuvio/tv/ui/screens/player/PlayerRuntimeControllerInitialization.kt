@@ -1297,6 +1297,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                         )
                         if (playbackState == Player.STATE_READY) {
                             mediaSourceFactory.unlockStartupPrefetch()
+                            // Tunneled playback never reports a rendered frame.
+                            if (isTunneledPlayback) seekPreviewHold.onFirstFrame()
                         }
                         val playerDuration = duration
                         if (playerDuration > lastKnownDuration) { lastKnownDuration = playerDuration }
@@ -1574,6 +1576,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
 
                     override fun onRenderedFirstFrame() {
+                        // Also fires after every seek: real video is back, drop the preview card.
+                        seekPreviewHold.onFirstFrame()
                         val isFirstFrame = !hasRenderedFirstFrame  // capture BEFORE flipping
                         hasRenderedFirstFrame = true
                         if (isFirstFrame) {

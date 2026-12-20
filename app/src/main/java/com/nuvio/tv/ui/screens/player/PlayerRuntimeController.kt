@@ -383,6 +383,27 @@ class PlayerRuntimeController(
     internal val seekThumbnailController = SeekThumbnailController(scope)
     internal val seekThumbnailState: StateFlow<SeekThumbnailUiState> = seekThumbnailController.uiState
     internal var seekThumbnailPrewarmJob: Job? = null
+    internal val previewSeekBatcher = PreviewSeekBatcher(scope) {
+        onEvent(PlayerEvent.OnCommitPreviewSeek)
+    }
+    internal var seekPreviewHoldStartedAtMs = 0L
+    internal val seekPreviewHold = SeekPreviewHold(scope) { byFirstFrame ->
+        Log.d(
+            "SeekThumbnails",
+            "Preview hold ended by ${if (byFirstFrame) "first frame" else "timeout"} after " +
+                "${android.os.SystemClock.elapsedRealtime() - seekPreviewHoldStartedAtMs}ms"
+        )
+        seekThumbnailController.clearPreview()
+    }
+
+    /** Drops a pending tap seek and any post-commit preview hold, without seeking. */
+    internal fun cancelPreviewSeek() {
+        val hadPreview = pendingPreviewSeekPosition != null || seekPreviewHold.isActive
+        previewSeekBatcher.cancel()
+        seekPreviewHold.cancel()
+        pendingPreviewSeekPosition = null
+        if (hadPreview) seekThumbnailController.clearPreview()
+    }
 
     internal fun buildSeekThumbnailSource(): SeekThumbnailSource {
         val state = _uiState.value
@@ -492,7 +513,7 @@ class PlayerRuntimeController(
         livePlaybackLatched = false
         mpvDurationGrowth = LivePlaybackUiPolicy.DurationGrowth()
         liveWatchClock.reset()
-        pendingPreviewSeekPosition = null
+        cancelPreviewSeek()
         if (_uiState.value.isLive) {
             _uiState.update { it.copy(isLive = false) }
         }
@@ -998,6 +1019,8 @@ class PlayerRuntimeController(
         com.nuvio.tv.core.usenet.UsenetSidecar.peek()?.release(currentStreamUrl)
         releasePlayer()
         cancelSeekThumbnailPrewarm()
+        previewSeekBatcher.cancel()
+        seekPreviewHold.cancel()
         seekThumbnailController.release()
         stopTorrentStream()
         torrentService.shutdown()
