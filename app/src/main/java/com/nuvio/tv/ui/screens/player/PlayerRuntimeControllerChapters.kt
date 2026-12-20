@@ -62,7 +62,7 @@ internal fun PlayerRuntimeController.refreshMpvChapters(view: NuvioMpvSurfaceVie
  */
 internal fun PlayerRuntimeController.seekToChapter(startMs: Long) {
     if (_playbackTimeline.value.isLive) return
-    pendingPreviewSeekPosition = null
+    cancelPreviewSeek()
     seekPlaybackTo(startMs, SeekParameters.EXACT, exact = true)
     updatePlaybackTimeline(currentPosition = startMs)
     scheduleProgressSyncAfterSeek()

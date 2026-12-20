@@ -1739,6 +1739,8 @@ fun PlayerRuntimeController.onEvent(
         }
         is PlayerEvent.OnSeekBy -> {
             if (_playbackTimeline.value.isLive) return
+            previewSeekBatcher.cancel()
+            seekPreviewHold.cancel()
             pendingPreviewSeekPosition = null
             seekThumbnailController.clearPreview()
             val current = currentPlaybackPositionMs() ?: 0L
@@ -1769,6 +1771,8 @@ fun PlayerRuntimeController.onEvent(
             val target = (basePosition + event.deltaMs)
                 .coerceAtLeast(0L)
                 .coerceAtMost(maxDuration)
+            previewSeekBatcher.onStep(event.isRepeat)
+            seekPreviewHold.cancel()
             pendingPreviewSeekPosition = target
             updatePlaybackTimeline(currentPosition = target)
             requestSeekThumbnailPreview(target)
@@ -1778,16 +1782,42 @@ fun PlayerRuntimeController.onEvent(
                 showSeekOverlayTemporarily()
             }
         }
+        PlayerEvent.OnPreviewSeekKeyUp -> {
+            if (_playbackTimeline.value.isLive) return
+            if (pendingPreviewSeekPosition != null && _uiState.value.seekThumbnailsEnabled) {
+                previewSeekBatcher.onKeyUp()
+            } else {
+                onEvent(PlayerEvent.OnCommitPreviewSeek)
+            }
+        }
+        PlayerEvent.OnCancelPreviewSeek -> {
+            Log.d("SeekThumbnails", "Cancel preview seek at ${pendingPreviewSeekPosition}ms")
+            cancelPreviewSeek()
+            updatePlaybackTimeline(currentPosition = currentPlaybackPositionMs() ?: 0L)
+        }
         PlayerEvent.OnCommitPreviewSeek -> {
             if (_playbackTimeline.value.isLive) return
+            previewSeekBatcher.cancel()
             val requested = pendingPreviewSeekPosition
-            seekThumbnailController.clearPreview()
+            val holdPreview = requested != null &&
+                _uiState.value.seekThumbnailsEnabled &&
+                seekThumbnailController.uiState.value.positionMs != null &&
+                !isUsingMpvEngine()
+            if (!holdPreview) seekThumbnailController.clearPreview()
             if (requested != null) {
                 val target = if (isPartyControlLocked) ownSeekTarget(requested) else requested
                 if (target == null) {
+                    seekThumbnailController.clearPreview()
                     pendingPreviewSeekPosition = null
                     updatePlaybackTimeline(currentPosition = currentPlaybackPositionMs() ?: 0L)
                     return
+                }
+                Log.d("SeekThumbnails", "Commit preview seek to ${target}ms holdPreview=$holdPreview")
+                if (holdPreview) {
+                    // Keep the card over the seek's rebuffer: cleared by the first frame at
+                    // the new position (onRenderedFirstFrame) or after SeekPreviewHold.MAX_HOLD_MS.
+                    seekPreviewHoldStartedAtMs = android.os.SystemClock.elapsedRealtime()
+                    seekPreviewHold.start()
                 }
                 seekPlaybackTo(target, SeekParameters.CLOSEST_SYNC)
                 updatePlaybackTimeline(currentPosition = target)
@@ -1803,6 +1833,8 @@ fun PlayerRuntimeController.onEvent(
         }
         is PlayerEvent.OnSeekTo -> {
             if (_playbackTimeline.value.isLive) return
+            previewSeekBatcher.cancel()
+            seekPreviewHold.cancel()
             pendingPreviewSeekPosition = null
             seekThumbnailController.clearPreview()
             val target = if (isPartyControlLocked) ownSeekTarget(event.position) ?: return else event.position

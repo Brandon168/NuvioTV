@@ -34,6 +34,8 @@ internal fun PlayerRuntimeController.showSeekOverlayTemporarily() {
     _uiState.update { it.copy(showSeekOverlay = true) }
     hideSeekOverlayJob = scope.launch {
         delay(1500)
+        // A committed seek keeps its preview card up until the first frame at the new position.
+        seekPreviewHold.awaitEnd()
         _uiState.update { it.copy(showSeekOverlay = false) }
     }
 }

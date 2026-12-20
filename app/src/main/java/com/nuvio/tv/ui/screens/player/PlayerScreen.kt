@@ -361,8 +361,24 @@ fun PlayerScreen(
         }
     }
 
+    val previewSeekCancelBackAtMs = remember { longArrayOf(0L) }
     val handleBackPress = handleBackPress@{
         if (externalHandoffInProgress) return@handleBackPress
+        // Live state, not this composition's: Back can arrive in the same frame as the tap.
+        val liveState = viewModel.uiState.value
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        Log.d("PlayerBack", "Back: pendingSeek=${liveState.pendingPreviewSeekPosition} controls=${liveState.showControls}")
+        // On Android 16 one Back press reaches this twice (key handler + predictive-back
+        // callback): the press that cancelled a tap seek must not also exit the player.
+        if (nowMs - previewSeekCancelBackAtMs[0] < PREVIEW_SEEK_CANCEL_BACK_DEDUPE_MS) {
+            return@handleBackPress
+        }
+        if (liveState.pendingPreviewSeekPosition != null && liveState.error == null) {
+            // A tap seek still waiting to commit: drop it and keep playing where we were.
+            previewSeekCancelBackAtMs[0] = nowMs
+            viewModel.onEvent(PlayerEvent.OnCancelPreviewSeek)
+            return@handleBackPress
+        }
         if (postPlayRecommendationState.canReturnToPlayer && !uiState.playbackEnded) {
             returnToPlayerFromPostPlay()
             viewModel.hideControls()
@@ -881,7 +897,7 @@ fun PlayerScreen(
                         KeyEvent.KEYCODE_DPAD_LEFT,
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (!uiState.showControls) {
-                                viewModel.onEvent(PlayerEvent.OnCommitPreviewSeek)
+                                viewModel.onEvent(PlayerEvent.OnPreviewSeekKeyUp)
                                 return@onKeyEvent true
                             }
                         }
@@ -912,7 +928,12 @@ fun PlayerScreen(
                     when (keyEvent.nativeKeyEvent.keyCode) {
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                             if (!uiState.showControls) {
-                                viewModel.onEvent(PlayerEvent.OnPlayPause)
+                                if (viewModel.uiState.value.pendingPreviewSeekPosition != null) {
+                                    // OK while a tap seek waits: commit it now.
+                                    viewModel.onEvent(PlayerEvent.OnCommitPreviewSeek)
+                                } else {
+                                    viewModel.onEvent(PlayerEvent.OnPlayPause)
+                                }
                                 true
                             } else {
                                 // Let the focused button handle it
@@ -930,7 +951,12 @@ fun PlayerScreen(
                                     repeatCount = keyEvent.nativeKeyEvent.repeatCount,
                                     forward = !isLeft
                                 )
-                                viewModel.onEvent(PlayerEvent.OnPreviewSeekBy(deltaMs))
+                                viewModel.onEvent(
+                                    PlayerEvent.OnPreviewSeekBy(
+                                        deltaMs = deltaMs,
+                                        isRepeat = keyEvent.nativeKeyEvent.repeatCount > 0
+                                    )
+                                )
                                 true
                             } else {
                                 // Let focus system handle navigation when controls are visible
@@ -3400,6 +3426,8 @@ private fun PlayerControlsOverlay(
     }
 }
 
+private const val PREVIEW_SEEK_CANCEL_BACK_DEDUPE_MS = 400L
+
 @Composable
 private fun PlayerControlsProgressBarHost(
     viewModel: PlayerViewModel,
@@ -3421,18 +3449,27 @@ private fun PlayerControlsProgressBarHost(
         chapters = chapters,
         currentPosition = playbackTimeline.currentPosition,
         duration = playbackTimeline.duration,
-        onSeekPreview = { delta ->
-            viewModel.onEvent(PlayerEvent.OnPreviewSeekBy(delta))
+        onSeekPreview = { delta, isRepeat ->
+            viewModel.onEvent(PlayerEvent.OnPreviewSeekBy(deltaMs = delta, isRepeat = isRepeat))
         },
         onSeekCommit = {
-            viewModel.onEvent(PlayerEvent.OnCommitPreviewSeek)
+            viewModel.onEvent(PlayerEvent.OnPreviewSeekKeyUp)
         },
         focusRequester = focusRequester,
         upFocusRequester = upFocusRequester,
         downFocusRequester = downFocusRequester,
         onUpKey = onUpKey,
         onFocused = onFocused,
-        onClick = onClick,
+        onClick = onClick?.let { click ->
+            {
+                // OK while a tap seek waits: commit it now instead of play/pause.
+                if (viewModel.uiState.value.pendingPreviewSeekPosition != null) {
+                    viewModel.onEvent(PlayerEvent.OnCommitPreviewSeek)
+                } else {
+                    click()
+                }
+            }
+        },
         bufferedPosition = playbackTimeline.bufferedPosition
     )
 }
@@ -3577,7 +3614,7 @@ private fun ControlButton(
 private fun ProgressBar(
     currentPosition: Long,
     duration: Long,
-    onSeekPreview: (Long) -> Unit,
+    onSeekPreview: (deltaMs: Long, isRepeat: Boolean) -> Unit,
     onSeekCommit: () -> Unit,
     focusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = null,
@@ -3700,7 +3737,8 @@ private fun ProgressBar(
                                 PlayerScrubRates.deltaMsForKeyRepeat(
                                     repeatCount = keyEvent.nativeKeyEvent.repeatCount,
                                     forward = false
-                                )
+                                ),
+                                keyEvent.nativeKeyEvent.repeatCount > 0
                             )
                             true
                         }
@@ -3709,7 +3747,8 @@ private fun ProgressBar(
                                 PlayerScrubRates.deltaMsForKeyRepeat(
                                     repeatCount = keyEvent.nativeKeyEvent.repeatCount,
                                     forward = true
-                                )
+                                ),
+                                keyEvent.nativeKeyEvent.repeatCount > 0
                             )
                             true
                         }
@@ -3803,7 +3842,7 @@ private fun SeekOverlay(
             ProgressBar(
                 currentPosition = currentPosition,
                 duration = duration,
-                onSeekPreview = {},
+                onSeekPreview = { _, _ -> },
                 onSeekCommit = {},
                 bufferedPosition = bufferedPosition,
                 chapters = chapters
