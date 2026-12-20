@@ -16,6 +16,7 @@ internal fun PlayerRuntimeController.releasePlayer(
 ) {
     if (flushPlaybackState) cancelStreamFallback()
     cancelSeekThumbnailPrewarm()
+    cancelPreviewSeek()
     seekThumbnailController.clearPreview()
     seekThumbnailController.releaseExtractorOnly()
     logScrobbleDiagnostic("release_player", "flushPlaybackState=$flushPlaybackState")

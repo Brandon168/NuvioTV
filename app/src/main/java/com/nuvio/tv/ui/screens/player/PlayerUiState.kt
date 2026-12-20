@@ -365,8 +365,12 @@ sealed class PlayerEvent {
     data object OnSeekForward : PlayerEvent()
     data object OnSeekBackward : PlayerEvent()
     data class OnSeekBy(val deltaMs: Long) : PlayerEvent()
-    data class OnPreviewSeekBy(val deltaMs: Long) : PlayerEvent()
+    data class OnPreviewSeekBy(val deltaMs: Long, val isRepeat: Boolean = false) : PlayerEvent()
+    /** Left/right released: a hold commits now, a tap commits after a short wait for more taps. */
+    data object OnPreviewSeekKeyUp : PlayerEvent()
     data object OnCommitPreviewSeek : PlayerEvent()
+    /** Back while a seek preview is pending: drop it and stay where playback is. */
+    data object OnCancelPreviewSeek : PlayerEvent()
     data class OnSeekTo(val position: Long) : PlayerEvent()
     data class OnSkipChapter(val forward: Boolean) : PlayerEvent()
     data object OnShowChaptersPanel : PlayerEvent()
