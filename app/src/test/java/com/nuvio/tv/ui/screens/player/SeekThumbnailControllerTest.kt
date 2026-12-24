@@ -463,11 +463,12 @@ class SeekThumbnailControllerTest {
                 controller.requestPreview(source, positionMs = 1_200_000L, enabled = true)
                 assertTrue(waitUntil { extracts.get() == 3 && !controller.uiState.value.isLoading })
                 controller.requestPreview(source, positionMs = 1_800_000L, enabled = true)
+                // A fourth decode only happens if previews are still enabled. Do not read isLoading
+                // right after the request: this fake returns at once and may already have finished.
                 assertTrue(
                     "Warm-up failure (hang=$warmupHangs) must not count toward the limit",
-                    controller.uiState.value.isLoading
+                    waitUntil { extracts.get() == 4 && !controller.uiState.value.isLoading }
                 )
-                assertTrue(waitUntil { extracts.get() == 4 && !controller.uiState.value.isLoading })
                 // The third real failure is what disables the stream.
                 controller.requestPreview(source, positionMs = 2_400_000L, enabled = true)
                 assertFalse(controller.uiState.value.isLoading)
