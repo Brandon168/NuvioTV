@@ -171,7 +171,7 @@ fun SearchScreen(
     var pendingFocusMoveToResultsQuery by remember { mutableStateOf<String?>(null) }
     var pendingFocusMoveSawSearching by remember { mutableStateOf(false) }
     var pendingFocusMoveHadExistingSearchRows by remember { mutableStateOf(false) }
-    var isVoiceListening by remember { mutableStateOf(false) }
+    var voiceCue by remember { mutableStateOf<VoiceCue?>(null) }
     var voiceRmsLevel by remember { mutableStateOf(0f) }
     var discoverFocusedItemIndex by rememberSaveable { mutableStateOf(0) }
     var restoreDiscoverFocus by rememberSaveable { mutableStateOf(false) }
@@ -207,117 +207,73 @@ fun SearchScreen(
     var lastInputWasVoice by remember { mutableStateOf(isVoiceSearchAvailable) }
     val lastInputFocusRequester =
         if (isVoiceSearchAvailable && lastInputWasVoice) voiceFocusRequester else searchFocusRequester
-    val speechRecognizer = remember(context, isVoiceSearchAvailable) {
-        if (isVoiceSearchAvailable) {
-            runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
-        } else {
-            null
-        }
-    }
-    val buildRecognizeIntent: () -> Intent = {
-        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-        }
-    }
-    val hasRecordAudioPermission by remember(context) {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
+    fun hasMic() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+    fun resumed() = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    val voice = remember(context, lifecycleOwner) {
+        VoiceSearch(
+            scope = coroutineScope,
+            now = SystemClock::elapsedRealtime,
+            allowed = { resumed() && hasMic() },
+            listen = { attempt -> listenForVoice(context, attempt) },
+            cue = { voiceCue = it },
+            level = { voiceRmsLevel = it },
+            submit = { onVoiceQueryResultState.value(it) },
+            failure = { code ->
+                val message = when (code) {
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> strVoiceNoSpeech
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> strVoiceMicPermission
+                    VoiceSearch.UNAVAILABLE -> strVoiceUnavailable
+                    else -> strVoiceFailed
+                }
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            },
+            log = { Log.i("VoiceSearch", it) }
         )
     }
-    var recordAudioPermissionGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        )
+    var requestingMic by remember(voice) { mutableStateOf(false) }
+    var grantedPendingResume by remember(voice) { mutableStateOf(false) }
+    fun cancelVoice() {
+        requestingMic = false
+        grantedPendingResume = false
+        voice.cancel()
     }
     val requestAudioPermission = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        recordAudioPermissionGranted = granted
-        if (granted) {
-            isVoiceListening = true
-            runCatching {
-                speechRecognizer?.cancel()
-                speechRecognizer?.startListening(buildRecognizeIntent())
-            }.onFailure {
-                isVoiceListening = false
-                Toast.makeText(context, strVoiceUnavailable, Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            Toast.makeText(context, strVoiceMicPermission, Toast.LENGTH_SHORT).show()
+        if (requestingMic) {
+            requestingMic = false
+            if (!granted || !hasMic()) {
+                Toast.makeText(context, strVoiceMicPermission, Toast.LENGTH_SHORT).show()
+            } else if (resumed()) voice.toggle()
+            else grantedPendingResume = true
         }
     }
-    LaunchedEffect(hasRecordAudioPermission) {
-        recordAudioPermissionGranted = hasRecordAudioPermission
-    }
-    DisposableEffect(speechRecognizer) {
-        val listener = object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) {
-                // Normalize RMS dB to 0..1 range. Typical values: -2 (silence) to 10 (loud).
-                voiceRmsLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-            }
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-
-            override fun onError(error: Int) {
-                isVoiceListening = false
-                voiceRmsLevel = 0f
-                Log.w("SearchScreen", "Voice recognition error: $error")
-                when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                        Toast.makeText(context, strVoiceNoSpeech, Toast.LENGTH_SHORT).show()
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                    SpeechRecognizer.ERROR_CLIENT -> Unit
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                        Toast.makeText(context, strVoiceMicPermission, Toast.LENGTH_SHORT).show()
-                    else ->
-                        Toast.makeText(context, strVoiceFailed, Toast.LENGTH_SHORT).show()
+    DisposableEffect(voice) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> voice.cancel()
+                Lifecycle.Event.ON_STOP -> cancelVoice()
+                Lifecycle.Event.ON_RESUME -> if (grantedPendingResume) {
+                    grantedPendingResume = false
+                    voice.toggle()
                 }
+                else -> Unit
             }
-
-            override fun onResults(results: Bundle?) {
-                isVoiceListening = false
-                voiceRmsLevel = 0f
-                val recognized = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    .orEmpty()
-                    .replace("\u200E", "")
-                    .replace("\u200F", "")
-                    .trim()
-                onVoiceQueryResultState.value(recognized)
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) = Unit
         }
-
-        speechRecognizer?.setRecognitionListener(listener)
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            speechRecognizer?.setRecognitionListener(null)
-            speechRecognizer?.destroy()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            cancelVoice()
         }
     }
     val launchVoiceSearch: () -> Unit = {
-        if (!isVoiceSearchAvailable || speechRecognizer == null) {
-            Toast.makeText(context, strVoiceUnavailable, Toast.LENGTH_SHORT).show()
-        } else if (!recordAudioPermissionGranted) {
-            requestAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
-        } else {
-            isVoiceListening = true
-            runCatching {
-                speechRecognizer.cancel()
-                speechRecognizer.startListening(buildRecognizeIntent())
-            }.onFailure {
-                isVoiceListening = false
-                Toast.makeText(context, strVoiceUnavailable, Toast.LENGTH_SHORT).show()
+        if (resumed() && !requestingMic) {
+            if (voiceCue != null) cancelVoice()
+            else if (hasMic()) voice.toggle()
+            else {
+                requestingMic = true
+                requestAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
     }
@@ -543,7 +499,7 @@ fun SearchScreen(
     val latestPendingDiscoverRestore by rememberUpdatedState(pendingDiscoverRestoreOnResume)
     val latestInitialFocusRequester by rememberUpdatedState(initialFocusRequester)
     val latestShouldKeepSearchFocus by rememberUpdatedState(
-        focusResults || uiState.isSearching || isVoiceListening
+        focusResults || uiState.isSearching || voiceCue != null
     )
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -638,6 +594,7 @@ fun SearchScreen(
             searchRowStates.values.toList().forEach { it.scrollToItem(0) }
         }
 
+        BackHandler(enabled = voiceCue != null) { cancelVoice() }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -662,14 +619,14 @@ fun SearchScreen(
                         imeTeardownKeyBypass.onTextFieldFocusChanged(focused)
                         if (focused) lastInputWasVoice = false
                     },
-                    onVoiceFocusChanged = { focused -> if (focused) lastInputWasVoice = true },
+                    onVoiceFocusChanged = { focused -> if (focused) lastInputWasVoice = true else cancelVoice() },
                     onQueryChanged = handleQueryChanged,
                     onQueryCleared = handleQueryCleared,
                     onSubmit = {
                         submitCurrentQuery(uiState.query.trim())
                     },
                     showVoiceSearch = isVoiceSearchAvailable,
-                    isVoiceListening = isVoiceListening,
+                    voiceCue = voiceCue,
                     voiceRmsLevel = voiceRmsLevel,
                     onVoiceSearch = launchVoiceSearch,
                     onMoveToResults = {
@@ -1204,7 +1161,7 @@ private fun SearchInputField(
     onQueryCleared: () -> Unit,
     onSubmit: () -> Unit,
     showVoiceSearch: Boolean,
-    isVoiceListening: Boolean,
+    voiceCue: VoiceCue?,
     voiceRmsLevel: Float,
     onVoiceSearch: () -> Unit,
     onMoveToResults: () -> Unit,
@@ -1216,6 +1173,7 @@ private fun SearchInputField(
     isScreenActive: Boolean = true
 ) {
     var isDiscoverButtonFocused by remember { mutableStateOf(false) }
+    val isVoiceListening = voiceCue == VoiceCue.SPEAK || voiceCue == VoiceCue.REPEAT
     var isVoiceButtonFocused by remember { mutableStateOf(false) }
     val isRtl = isRtlLayout()
     Row(
@@ -1473,9 +1431,24 @@ private fun SearchInputField(
             ),
             singleLine = true,
             shape = RoundedCornerShape(NuvioTheme.radii.md),
+            leadingIcon = voiceCue?.let { state ->
+                @Composable {
+                    Text(
+                        text = stringResource(when (state) {
+                            VoiceCue.STARTING -> R.string.search_voice_starting
+                            VoiceCue.SPEAK -> R.string.search_voice_speak
+                            VoiceCue.RETRYING -> R.string.search_voice_retrying
+                            VoiceCue.REPEAT -> R.string.search_voice_repeat
+                            VoiceCue.PROCESSING -> R.string.search_voice_processing
+                        }),
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        color = NuvioTheme.colors.TextPrimary
+                    )
+                }
+            },
             placeholder = {
                 Text(
-                    text = stringResource(R.string.search_placeholder),
+                    text = if (voiceCue == null) stringResource(R.string.search_placeholder) else "",
                     color = NuvioTheme.colors.TextTertiary
                 )
             },
@@ -1525,4 +1498,40 @@ private fun SearchInputField(
             }
         }
     }
+}
+
+private fun listenForVoice(context: android.content.Context, attempt: VoiceSearch.Attempt): () -> Unit {
+    val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+    val release = {
+        runCatching { recognizer.cancel() }
+        runCatching { recognizer.destroy() }
+        Unit
+    }
+    try {
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) = attempt.ready()
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = attempt.rms(rmsdB)
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() = attempt.end()
+            override fun onError(error: Int) = attempt.error(error)
+            override fun onResults(results: Bundle?) = attempt.result(
+                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+            )
+            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+        recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            // Advisory. Leave the provider's end-of-speech silence thresholds alone.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
+        })
+    } catch (error: RuntimeException) {
+        release()
+        throw error
+    }
+    return release
 }
