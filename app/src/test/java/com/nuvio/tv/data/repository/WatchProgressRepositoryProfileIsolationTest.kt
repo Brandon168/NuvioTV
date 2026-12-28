@@ -313,7 +313,7 @@ class WatchProgressRepositoryProfileIsolationTest {
     fun `explicit profile saveProgressBatch writes only that profile while another is active`() = runTest {
         val harness = harness(activeProfileId = 2)
         val partial = progress("partial", position = 2_000L, duration = 10_000L)
-        val completed = progress("completed", position = 9_500L, duration = 10_000L)
+        val completed = progress("completed", position = 10_000L, duration = 10_000L)
 
         harness.repository.saveProgressBatch(listOf(partial, completed), syncRemote = false, profileId = 1)
 
@@ -328,7 +328,7 @@ class WatchProgressRepositoryProfileIsolationTest {
         val harness = harness(activeProfileId = 2, realStores = true)
 
         harness.repository.saveProgressBatch(
-            listOf(progress("partial", position = 2_000L, duration = 10_000L), progress("completed", position = 9_500L, duration = 10_000L)),
+            listOf(progress("partial", position = 2_000L, duration = 10_000L), progress("completed", position = 10_000L, duration = 10_000L)),
             syncRemote = false, profileId = 1
         )
 
