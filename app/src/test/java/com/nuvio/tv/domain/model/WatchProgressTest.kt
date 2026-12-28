@@ -139,8 +139,7 @@ class WatchProgressTest {
     }
 
     @Test
-    fun `a row from a source that is not a provider playback completes as before`() {
-        val local = watchProgress(position = 0, duration = 0, progressPercent = 92f)
+    fun `a provider row that is not a playback position completes on its percentage`() {
         val traktPlayback = watchProgress(
             position = 0,
             duration = 0,
@@ -148,10 +147,58 @@ class WatchProgressTest {
             source = WatchProgress.SOURCE_TRAKT_PLAYBACK
         )
 
-        assertTrue(local.isCompleted())
-        assertFalse(local.isInProgress())
         assertTrue(traktPlayback.isCompleted())
         assertFalse(traktPlayback.isInProgress())
+    }
+
+    @Test
+    fun `a film paused past ninety percent is not completed and keeps its resume point`() {
+        // X-Men on the master TV, 2026-12-27: paused at 5,645,465 ms of 6,265,536 ms (90.103%).
+        // The percentage bar marked it watched and the next Play started it over.
+        val paused = watchProgress(position = 5_645_465, duration = 6_265_536)
+
+        assertFalse(paused.isCompleted())
+        assertTrue(paused.isInProgress())
+        assertEquals(5_645_465L, paused.resolveResumePosition(6_265_536))
+    }
+
+    @Test
+    fun `an episode paused in its last percent is not completed`() {
+        val pausedEpisode = watchProgress(
+            position = 2_676_000,
+            duration = 2_700_000
+        ).copy(contentType = "series", videoId = "tt1234567:1:2", season = 1, episode = 2)
+
+        assertFalse(pausedEpisode.isCompleted())
+        assertTrue(pausedEpisode.isInProgress())
+    }
+
+    @Test
+    fun `a local row finishes only when the position reaches the end`() {
+        val finished = watchProgress(position = 6_265_536, duration = 6_265_536, progressPercent = 100f)
+
+        assertTrue(finished.isCompleted())
+        assertFalse(finished.isInProgress())
+    }
+
+    @Test
+    fun `a local row without a duration never completes on a percentage alone`() {
+        val local = watchProgress(position = 0, duration = 0, progressPercent = 92f)
+
+        assertFalse(local.isCompleted())
+    }
+
+    @Test
+    fun `a row synced from another tv keeps the paused position unfinished`() {
+        // Pulled rows carry position and duration only (WatchProgressSyncService maps them with
+        // source = local and no percentage): the end is the position a finished row stores, so a
+        // pause at 90.1% reads as unfinished on every TV and a finished row reads as finished.
+        val pulledPause = watchProgress(position = 5_645_465, duration = 6_265_536)
+        val pulledFinished = watchProgress(position = 6_265_536, duration = 6_265_536)
+
+        assertFalse(pulledPause.isCompleted())
+        assertEquals(5_645_465L, pulledPause.resolveResumePosition(6_265_536))
+        assertTrue(pulledFinished.isCompleted())
     }
 
     private fun watchProgress(

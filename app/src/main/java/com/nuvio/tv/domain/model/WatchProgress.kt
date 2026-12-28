@@ -75,13 +75,23 @@ data class WatchProgress(
         }
 
     /**
-     * Returns true if the content has been watched past the threshold (default 90%). A row a provider
-     * keeps open never completes on its percentage, whatever threshold it is read with, because where
-     * such a playback ends is the credits marker and the row does not carry one. Only a watch the
+     * Returns true if the content has been watched to its end. A row a provider keeps open never
+     * completes on its percentage, whatever threshold it is read with, because where such a
+     * playback ends is the credits marker and the row does not carry one. Only a watch the
      * provider really recorded, which arrives as history, completes such a row.
+     *
+     * A row this app saved on its own ([SOURCE_LOCAL]) completes only when the playback reached the
+     * end: leaving a pause or an exit before the end keeps the position to resume from, however
+     * close to the end it is. A percentage bar marked the title watched on its credits and threw
+     * that position away, so the next Play started the film over (X-Men on the master TV, paused at
+     * 90.1%, 2026-12-27). The end is stored as the position, which [markAsCompleted] writes together
+     * with the duration, and position/duration are what profile sync carries, so the same row reads
+     * as an unfinished pause on every TV.
      */
     fun isCompleted(threshold: Float = completionThreshold()): Boolean =
-        !isProviderPlaybackPosition && progressPercentage >= threshold
+        !isProviderPlaybackPosition && if (source == SOURCE_LOCAL) playedToEnd() else progressPercentage >= threshold
+
+    private fun playedToEnd(): Boolean = duration > 0L && position >= duration
 
     /**
      * Returns true if any progress was saved and the content is not completed.
