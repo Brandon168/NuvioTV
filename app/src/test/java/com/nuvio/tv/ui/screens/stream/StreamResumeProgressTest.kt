@@ -28,7 +28,12 @@ class StreamResumeProgressTest {
     }
 
     @Test fun `completed local content is hidden`() {
-        assertNull(streamResumeProgress(progress.copy(position = 3_240_000L), false))
+        assertNull(streamResumeProgress(progress.copy(position = 3_600_000L), false))
+    }
+
+    @Test fun `a pause past ninety percent is a resume point, not a finished watch`() {
+        val paused = progress.copy(position = 3_240_000L)
+        assertEquals(paused, streamResumeProgress(paused, false))
     }
 
     @Test fun `remote percentage without a timestamp is retained`() {

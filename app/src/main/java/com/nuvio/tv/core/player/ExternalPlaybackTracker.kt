@@ -1502,7 +1502,13 @@ class ExternalPlaybackTracker @Inject constructor(
             }
         }
 
+        val reportedCompletion = explicitPercent != null && explicitPercent >= 100f
+
         scope.launch {
+            // Same rule as the internal player: only a playback that reached its end finishes the
+            // item, so a stop earlier keeps the position to resume from. The end is the position a
+            // finished row stores, so a completion the external player reported itself (100 percent)
+            // is written as the end of the title even when that player sent no position with it.
             val reported = WatchProgress(
                 contentId = metadata.contentId,
                 contentType = metadata.contentType,
@@ -1514,24 +1520,12 @@ class ExternalPlaybackTracker @Inject constructor(
                 season = metadata.season,
                 episode = metadata.episode,
                 episodeTitle = metadata.episodeTitle,
-                position = positionMs,
+                position = if (reportedCompletion && effectiveDuration > 0L) effectiveDuration else positionMs,
                 duration = effectiveDuration,
                 progressPercent = explicitPercent,
                 lastWatched = System.currentTimeMillis()
             )
-            // Same rule as the internal player: past the app's own bar, a progress source that counts
-            // a watch only from a higher point decides whether this stop finished the item. A
-            // completion the external player reported itself stays one.
-            val progress = if (
-                explicitPercent == null &&
-                reported.progressPercentage >= WatchProgress.COMPLETED_THRESHOLD
-            ) {
-                reported.copy(
-                    completionThresholdOverride = watchProgressRepository.sourceCompletionThreshold(contentEndPercent)
-                )
-            } else {
-                reported
-            }
+            val progress = reported
             Log.d(TAG, "Saving progress: pos=${positionMs}ms, dur=${effectiveDuration}ms, " +
                 "content=${metadata.contentId}, video=${metadata.videoId}, " +
                 "progressPct=${progress.progressPercentage}, isInProgress=${progress.isInProgress()}")
@@ -1546,7 +1540,6 @@ class ExternalPlaybackTracker @Inject constructor(
             } else {
                 0f
             }
-            val reportedCompletion = explicitPercent != null && explicitPercent >= 100f
             if (progressPercent > 0f || reportedCompletion) {
                 addonEventDispatcher.player(
                     target = AddonPlayerEventTarget(

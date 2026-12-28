@@ -989,8 +989,8 @@ internal fun PlayerRuntimeController.currentWatchProgress(
 )
 
 /**
- * @param naturalEnd the playback reached its end, which finishes it whatever bar the progress source
- * counts from: the trackers are told 100 there too.
+ * @param naturalEnd the playback reached its end, which finishes the item and tells the trackers 100;
+ * a stop before the end keeps the position to resume from.
  */
 internal fun PlayerRuntimeController.saveWatchProgressInternal(
     position: Long,
@@ -1013,12 +1013,10 @@ internal fun PlayerRuntimeController.saveWatchProgressInternal(
 
     val progress = currentWatchProgress(parentContentId, parentContentType, position, duration, System.currentTimeMillis())
         .copy(progressPercent = fallbackPercent)
-    // Past the app's own bar, a progress source that counts a watch only from a higher point decides
-    // whether this stop finished the item: below its bar the source keeps a pause, and marking the
-    // item watched here would show it watched next to the position the source offers to resume.
-    // The marker is read now, on the player's thread.
-    val asksSourceBar = !naturalEnd && progress.progressPercentage >= WatchProgress.COMPLETED_THRESHOLD
-    val contentEndPercent = if (asksSourceBar) currentContentEndPercent() else null
+    // Only a playback that reached its end finishes the item. Leaving earlier (a pause, Back, the
+    // screensaver taking the process) keeps the position to resume from, however close to the end
+    // it is: a percentage bar marked the film watched on its credits and threw that position away,
+    // so the next Play started it over (X-Men paused at 90.1% on the master TV, 2026-12-27).
 
     scope.launch(kotlinx.coroutines.NonCancellable) {
         try {
@@ -1027,17 +1025,10 @@ internal fun PlayerRuntimeController.saveWatchProgressInternal(
                 videoId = progress.videoId,
                 profileId = profileId
             )
-            // The bar travels on the row, so the repository's own completion check and a later read
-            // of the saved row agree with the decision made here.
-            val normalizedProgress = progress.copy(
-                contentId = effectiveContentId,
-                completionThresholdOverride = if (asksSourceBar) {
-                    watchProgressRepository.sourceCompletionThreshold(contentEndPercent)
-                } else {
-                    null
-                }
-            )
-            if (normalizedProgress.isCompleted()) {
+            // The decision travels on the row: markAsCompleted stores position = duration, which
+            // isCompleted() reads and profile sync carries unchanged.
+            val normalizedProgress = progress.copy(contentId = effectiveContentId)
+            if (naturalEnd || normalizedProgress.isCompleted()) {
                 if (!hasMarkedCurrentEpisodeCompleted) {
                     hasMarkedCurrentEpisodeCompleted = true
                     watchProgressRepository.markAsCompleted(
