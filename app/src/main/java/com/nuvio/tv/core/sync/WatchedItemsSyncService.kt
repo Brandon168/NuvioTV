@@ -33,6 +33,15 @@ private const val WATCHED_ITEMS_DELTA_PAGE_SIZE = 900
 private const val WATCHED_ITEM_EVENT_UPSERT = "upsert"
 private const val WATCHED_ITEM_EVENT_DELETE = "delete"
 
+/** Only an item's newest event counts: a mark followed by its unmark in one page must end up unmarked. */
+internal fun latestWatchedItemEvents(
+    events: List<SupabaseWatchedItemEvent>
+): List<SupabaseWatchedItemEvent> =
+    events.sortedBy { it.eventId }
+        .associateBy { Triple(it.contentId, it.season, it.episode) }
+        .values
+        .toList()
+
 data class WatchedItemsRemoteSyncResult(
     val upsertedItems: Int,
     val deletedItems: Int,
@@ -321,7 +330,8 @@ class WatchedItemsSyncService @Inject constructor(
                     break
                 }
 
-                val upserts = events
+                val latestEvents = latestWatchedItemEvents(events)
+                val upserts = latestEvents
                     .filter { it.operation.equals(WATCHED_ITEM_EVENT_UPSERT, ignoreCase = true) }
                     .map { event ->
                         WatchedItem(
@@ -333,7 +343,7 @@ class WatchedItemsSyncService @Inject constructor(
                             watchedAt = event.watchedAt
                         )
                     }
-                val deletes = events
+                val deletes = latestEvents
                     .filter { it.operation.equals(WATCHED_ITEM_EVENT_DELETE, ignoreCase = true) }
                     .map { event ->
                         Triple(event.contentId, event.season, event.episode)
