@@ -86,12 +86,13 @@ data class WatchProgress(
      * that position away, so the next Play started the film over (X-Men on the master TV, paused at
      * 90.1%, 2026-12-27). The end is stored as the position, which [markAsCompleted] writes together
      * with the duration, and position/duration are what profile sync carries, so the same row reads
-     * as an unfinished pause on every TV.
+     * as an unfinished pause on every TV. A row that says 100 percent is finished as well.
      */
     fun isCompleted(threshold: Float = completionThreshold()): Boolean =
         !isProviderPlaybackPosition && if (source == SOURCE_LOCAL) playedToEnd() else progressPercentage >= threshold
 
-    private fun playedToEnd(): Boolean = duration > 0L && position >= duration
+    private fun playedToEnd(): Boolean =
+        (duration > 0L && position >= duration) || (progressPercent ?: 0f) >= 100f
 
     /**
      * Returns true if any progress was saved and the content is not completed.

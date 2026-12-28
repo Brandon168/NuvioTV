@@ -78,7 +78,7 @@ class TrackingProgressRefreshCoordinatorTest {
     @Test
     fun `default provider policy is neutral`() = runTest {
         val provider = FakeProgressProvider(TrackingProviderId.SIMKL, authenticated = true)
-        val completed = progress(position = 90L, duration = 100L)
+        val completed = progress(position = 100L, duration = 100L)
         val incomplete = progress(position = 50L, duration = 100L)
 
         assertFalse(provider.ownsCompletedHistoryProjection)

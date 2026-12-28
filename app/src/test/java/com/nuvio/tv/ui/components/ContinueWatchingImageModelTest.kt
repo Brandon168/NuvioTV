@@ -206,7 +206,7 @@ class ContinueWatchingImageModelTest {
         val item = inProgress(thumbnail = "thumb.jpg").let { inProgress ->
             inProgress.copy(
                 progress = inProgress.progress.copy(
-                    position = 540_000L,
+                    position = 600_000L,
                     duration = 600_000L
                 )
             )
