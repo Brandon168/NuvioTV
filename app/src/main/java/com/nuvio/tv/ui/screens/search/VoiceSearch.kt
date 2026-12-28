@@ -50,7 +50,7 @@ internal class VoiceSearch(
         private var timer: Job? = null
         private var promptJob: Job? = null
         private var readyReported = false
-        private var ended = false
+        private var endedAt: Long? = null
         private var prompted = false
 
         private fun record(event: String) =
@@ -87,7 +87,7 @@ internal class VoiceSearch(
             promptJob?.cancel()
             promptJob = scope.launch {
                 delay(at - elapsed)
-                if (active() && !ended) {
+                if (active() && endedAt == null) {
                     prompted = true
                     record("cue")
                     cue(if (repeat) VoiceCue.REPEAT else VoiceCue.SPEAK)
@@ -96,7 +96,7 @@ internal class VoiceSearch(
         }
 
         fun ready() {
-            if (!active() || readyReported || ended) return
+            if (!active() || readyReported || endedAt != null) return
             readyReported = true
             record("ready")
             // Remote audio lagged mic open by up to 400 ms. Only delay the UI cue.
@@ -104,8 +104,8 @@ internal class VoiceSearch(
         }
 
         fun end() {
-            if (!active() || ended) return
-            ended = true
+            if (!active() || endedAt != null) return
+            endedAt = elapsed
             promptJob?.cancel()
             record("end")
             level(0f)
@@ -113,7 +113,7 @@ internal class VoiceSearch(
         }
 
         fun rms(value: Float) {
-            if (!ended && prompted && active()) level(((value + 2f) / 12f).coerceIn(0f, 1f))
+            if (endedAt == null && prompted && active()) level(((value + 2f) / 12f).coerceIn(0f, 1f))
         }
 
         fun result(text: String?) {
@@ -126,7 +126,9 @@ internal class VoiceSearch(
 
         fun error(code: Int, outcome: String = "error-$code") {
             if (!active()) return
-            val retry = !repeat && elapsed < 2500L &&
+            // Allow the 2.2 s request plus service/remote startup. Processing after
+            // end-of-speech isn't time the user had to speak.
+            val retry = !repeat && (endedAt ?: elapsed) < 3200L &&
                 (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
             finish(outcome)
             if (retry) {

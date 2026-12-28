@@ -70,6 +70,24 @@ class VoiceSearchTest {
         }
     }
 
+    @Test fun earlyEndStillRetriesAfterSlowProcessing() = runTest {
+        for (empty in listOf(true, false)) with(Rig(this)) {
+            voice.toggle()
+            val first = attempts.single()
+            tick(400)
+            first.ready()
+            tick(2200)
+            first.end()
+            tick(1800)
+            first.end()
+            if (empty) first.result(null) else first.error(ERROR_NO_MATCH)
+            tick(250)
+            assertEquals(2, attempts.size)
+            attempts.last().result("Up")
+            assertEquals(listOf("Up"), submissions)
+        }
+    }
+
     @Test fun endBeforeCueSuppressesLateReadyAndSubmitsImmediately() = runTest {
         with(Rig(this)) {
             voice.toggle()
