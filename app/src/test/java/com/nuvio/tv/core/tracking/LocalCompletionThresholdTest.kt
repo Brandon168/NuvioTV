@@ -29,14 +29,26 @@ class LocalCompletionThresholdTest {
     }
 
     @Test
-    fun `a stop between the two bars stays in progress`() {
+    fun `a local stop before the end stays in progress whatever the source bar`() {
         val stoppedAt92 = progress(position = 92_000L, threshold = localCompletionThresholdFor(96.0))
 
         assertFalse(stoppedAt92.isCompleted())
         assertTrue(stoppedAt92.isInProgress())
-        assertTrue(stoppedAt92.copy(position = 96_000L).isCompleted())
-        // The app's own bar is unchanged without a source bar.
-        assertTrue(progress(position = 92_000L, threshold = null).isCompleted())
+        // Past the source bar but still short of the end: a pause, not a finished watch.
+        assertFalse(stoppedAt92.copy(position = 96_000L).isCompleted())
+        assertTrue(stoppedAt92.copy(position = 96_000L).isInProgress())
+        assertFalse(progress(position = 92_000L, threshold = null).isCompleted())
+        // Only the end the player writes finishes it.
+        assertTrue(stoppedAt92.copy(position = 100_000L).isCompleted())
+    }
+
+    @Test
+    fun `the saved bar still governs a row from the tracking source`() {
+        val remote = progress(position = 92_000L, threshold = localCompletionThresholdFor(96.0))
+            .copy(source = WatchProgress.SOURCE_TRAKT_PLAYBACK)
+
+        assertFalse(remote.isCompleted())
+        assertTrue(remote.copy(position = 96_000L).isCompleted())
     }
 
     private fun progress(position: Long, threshold: Float?) = WatchProgress(
