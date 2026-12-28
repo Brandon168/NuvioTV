@@ -126,6 +126,21 @@ class VoiceSearchTest {
         }
     }
 
+    @Test fun earlyEndThenLateFailureOrWatchdogNeverReopensMic() = runTest {
+        for (hung in listOf(true, false)) with(Rig(this)) {
+            voice.toggle()
+            tick(1200)
+            attempts.single().end()
+            tick(5000)
+            if (!hung) attempts.single().error(ERROR_NO_MATCH)
+            tick(45000)
+            assertEquals(1, attempts.size)
+            assertEquals(attempts, closed)
+            assertEquals(1, failures.size)
+            assertNull(cue)
+        }
+    }
+
     @Test fun silenceBusyHangAndFailedRepeatAreTerminal() = runTest {
         with(Rig(this)) {
             voice.toggle()
