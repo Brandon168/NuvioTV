@@ -128,7 +128,7 @@ internal class VoiceSearch(
             if (!active()) return
             // Allow the 2.2 s request plus service/remote startup. Processing after
             // end-of-speech isn't time the user had to speak.
-            val retry = !repeat && (endedAt ?: elapsed) < 3200L &&
+            val retry = !repeat && elapsed <= RETRY_WINDOW_MS && (endedAt ?: elapsed) < 3200L &&
                 (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
             finish(outcome)
             if (retry) {
@@ -136,7 +136,7 @@ internal class VoiceSearch(
                 retryJob = scope.launch {
                     delay(250) // Let the service release the old mic session.
                     retryJob = null
-                    start(true)
+                    if (elapsed <= RETRY_WINDOW_MS) start(true) else cancel()
                 }
             } else failure(code)
         }
@@ -154,6 +154,7 @@ internal class VoiceSearch(
     }
 
     companion object {
+        private const val RETRY_WINDOW_MS = 5000L
         const val UNAVAILABLE = -1
     }
 }
