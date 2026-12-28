@@ -1527,7 +1527,7 @@ private fun listenForVoice(context: android.content.Context, attempt: VoiceSearc
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             // Advisory. Leave the provider's end-of-speech silence thresholds alone.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2200L)
         })
     } catch (error: RuntimeException) {
         release()
